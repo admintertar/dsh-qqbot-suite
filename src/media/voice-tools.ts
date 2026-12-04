@@ -3,8 +3,6 @@ import { suiteTool } from './suite-tools.ts';
 import { volcTts } from './volc-voice.ts';
 import { aliyunTokenPlanTts } from './aliyun-token-plan.ts';
 import { voiceEndpoint } from './voice-credentials.ts';
-import { grantMedia } from './group-media.ts';
-import { executeFileSender } from './file-dispatch.ts';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
@@ -16,17 +14,12 @@ import { asrSettings, transcribe, MAX_AUDIO_BYTES } from './asr.ts';
 import { readLimited } from './service-http.ts';
 import type { Logger } from '../types.ts';
 import { isPathAllowed, resolveAgentCwd } from './send-media.ts';
+import { MediaTaskQueue } from './media-task-queue.ts';
+import { sendMediaFile, type MediaSenderLike } from './send-media.ts';
+import type { ReplyTarget } from '../types.ts';
 
 interface ToolRegistry {
   register(definition: unknown): unknown;
-  execute?(options: {
-    callId: string;
-    name: string;
-    arguments: Record<string, unknown>;
-    agent?: unknown;
-    signal: AbortSignal;
-  }): Promise<{ isError?: boolean; error?: { message?: string } }>;
-  get?(name: string): unknown;
 }
 
 interface VoiceArguments {
@@ -39,6 +32,7 @@ interface VoiceArguments {
   voice?: unknown;
   send?: unknown;
   reply?: unknown;
+  background?: unknown;
 }
 
 const AUDIO_EXTENSIONS = new Set(['.mp3', '.wav', '.ogg', '.opus', '.aac', '.amr', '.silk', '.slk', '.m4a', '.flac', '.webm']);
@@ -73,27 +67,16 @@ function renderText(textOf: (result: unknown) => string) {
   return (_args: unknown, result: unknown): ContentBlock[] => [{ type: 'text', text: textOf(result) }];
 }
 
-async function sendGeneratedVoice(ctx: Context, path: string, args: VoiceArguments, exec: { signal: AbortSignal; agent?: unknown }, defaultSend: boolean): Promise<string | undefined> {
-  if (typeof args.send === 'boolean' ? !args.send : !defaultSend) return undefined;
-  const tools = ctx.get('tools') as ToolRegistry | undefined;
-  if (!tools?.execute || tools.get?.('qqbot_send_file') === undefined) return 'QQ 文件发送工具尚未就绪';
-  const result = await executeFileSender(tools, {
-    callId: `qqbot-voice-${randomUUID()}`,
-    name: 'qqbot_send_file',
-    arguments: { file_path: path },
-    agent: exec.agent,
-    signal: exec.signal,
-  });
-  if (result.isError) return result.error?.message ?? 'QQ 语音发送失败';
-  return undefined;
-}
-
 export function registerVoiceTools(
   ctx: Context,
   voice: VoiceConfig,
   sendFileConfig: SendFileConfig,
   cwdConfig: string | undefined,
   logger: Logger,
+  tasks?: MediaTaskQueue,
+  mediaSender?: MediaSenderLike,
+  targetForAgent?: (agent: unknown) => ReplyTarget | undefined,
+  notifyFailure?: (target: ReplyTarget, text: string) => Promise<void>,
 ): void {
   if (!voice.enabled) return;
   const tools = ctx.get('tools') as ToolRegistry | undefined;
@@ -109,7 +92,7 @@ export function registerVoiceTools(
 
   tools.register(suiteTool({
     name: 'qq_voice_say',
-    description: '将文本合成为语音文件并可发送到当前 QQ 会话。用于生成语音内容时使用 text 描述内容并保持普通文字回复。用于直接用语音回答用户时设置 reply=true，text 填最终回复内容，成功发送后本轮无需再发重复文字。',
+    description: '将文本合成为语音。background=true 时把合成和发送交给后台，工具立即返回任务编号，适合耗时较长且主会话需要继续处理的任务。background=false 或省略时在当前会话回合内完成。生成独立语音内容时保持普通文字回复。用于直接以语音回答用户时设置 reply=true，text 填最终回复内容，语音成功发送后本轮无需再发重复文字。',
     parameters: {
       type: 'object',
       properties: {
@@ -118,6 +101,7 @@ export function registerVoiceTools(
         speed: { type: 'number', description: '语速参数。' },
         send: { type: 'boolean', description: '是否发送到当前 QQ 会话。' },
         reply: { type: 'boolean', description: '是否将这条语音作为本轮对用户的直接回复。仅在语音成功发送时抑制重复文字回复。' },
+        background: { type: 'boolean', description: '是否交给后台异步生成。设为 true 后主会话不等待，任务完成后发送到原 QQ 会话。省略或 false 时同步等待生成结果。' },
       },
       required: ['text'],
       additionalProperties: false,
@@ -125,14 +109,15 @@ export function registerVoiceTools(
     output: {
       schema: {
         type: 'object',
-        properties: { path: { type: 'string' }, bytes: { type: 'integer' }, sent: { type: 'boolean' }, sendError: { type: 'string' } },
-        required: ['path', 'bytes', 'sent'],
+        properties: { taskId: { type: 'string' }, path: { type: 'string' }, bytes: { type: 'integer' }, sent: { type: 'boolean' }, sendError: { type: 'string' } },
+        required: ['sent'],
         additionalProperties: false,
       },
       render: renderText(result => {
-        const value = result as { path: string; sent: boolean; sendError?: string };
-        return value.sent ? `语音已生成并发送到当前会话：${value.path}`
-          : `语音已生成：${value.path}${value.sendError ? `\n发送失败：${value.sendError}` : ''}`;
+        const value = result as { taskId?: string; path?: string; sent: boolean; sendError?: string };
+        if (value.taskId) return value.sent ? `语音任务已提交到后台（${value.taskId}），完成后会发送到当前 QQ 会话。` : `语音任务已提交到后台（${value.taskId}）。`;
+        return value.sent ? `语音已生成并发送到当前会话：${value.path ?? ''}`
+          : `语音已生成：${value.path ?? ''}${value.sendError ? `\n发送失败：${value.sendError}` : ''}`;
       }),
     },
     async execute(rawArgs: unknown, exec: { signal: AbortSignal; agent?: unknown }): Promise<Record<string, unknown>> {
@@ -140,15 +125,19 @@ export function registerVoiceTools(
       const text = typeof args.text === 'string' ? args.text.trim() : '';
       if (!text) throw new Error('qq_voice_say: text 必填。');
       if (!ttsBase) throw new Error('请配置 TTS 服务地址或设置 DSH_VOICE_TTS_BASE。');
+      if (!tasks || !mediaSender) throw new Error('语音后台任务服务尚未就绪。');
+      const target = targetForAgent?.(exec.agent);
+      if (!target) throw new Error('无法确定语音结果的 QQ 发送目标。');
       const extension = ttsProtocol === 'gptsovits' ? 'wav' : voice.ttsFormat.trim().toLowerCase();
       if (!TTS_FORMATS.has(extension)) throw new Error('请选择支持的 TTS 音频格式。');
       const speaker = typeof args.voice === 'string' ? args.voice : voice.ttsVoice;
-      const signal = abortSignal(timeoutMs, exec.signal);
-      const bytes = ttsProtocol === 'aliyun-token-plan'
-        ? await aliyunTokenPlanTts(ttsBase, ttsKey, voice.ttsModel, text, speaker, extension, signal, MAX_AUDIO_BYTES)
-        : ttsProtocol === 'volcengine'
-          ? await volcTts(ttsBase, ttsKey, voice.ttsModel, text, speaker, extension, signal, MAX_AUDIO_BYTES, voice.ttsProvider === 'volc-plan')
-        : await (async () => {
+      const shouldSend = args.reply === true || (typeof args.send === 'boolean' ? args.send : voice.autoSend);
+      const generateAndSend = async (signal: AbortSignal, failOnSend: boolean) => {
+        const bytes = ttsProtocol === 'aliyun-token-plan'
+          ? await aliyunTokenPlanTts(ttsBase, ttsKey, voice.ttsModel, text, speaker, extension, signal, MAX_AUDIO_BYTES)
+          : ttsProtocol === 'volcengine'
+            ? await volcTts(ttsBase, ttsKey, voice.ttsModel, text, speaker, extension, signal, MAX_AUDIO_BYTES, voice.ttsProvider === 'volc-plan')
+          : await (async () => {
           const headers: Record<string, string> = { 'content-type': 'application/json' };
           if (ttsKey) headers.authorization = `Bearer ${ttsKey}`;
           const openAiProtocol = ttsProtocol === 'openai';
@@ -175,20 +164,36 @@ export function registerVoiceTools(
           const bytes = await readLimited(response, MAX_AUDIO_BYTES);
           if (!bytes.length || /json|text\//i.test(response.headers.get('content-type') ?? '')) throw new Error('TTS 服务没有返回音频。');
           return bytes;
-        })();
-      const directory = MEDIA_ROOT;
-      await mkdir(directory, { recursive: true });
-      const path = join(directory, `voice-${Date.now()}-${randomUUID().slice(0, 8)}.${extension}`);
-      await writeFile(path, bytes, { flag: 'wx' });
-      grantMedia(exec.agent, path);
-      let sendError: string | undefined;
-      try {
-        sendError = await sendGeneratedVoice(ctx, path, args.reply === true ? { ...args, send: true } : args, exec, voice.autoSend);
-      } catch (error) {
-        sendError = error instanceof Error ? error.message : String(error);
+          })();
+        await mkdir(MEDIA_ROOT, { recursive: true });
+        const path = join(MEDIA_ROOT, `voice-${Date.now()}-${randomUUID().slice(0, 8)}.${extension}`);
+        await writeFile(path, bytes, { flag: 'wx' });
+        let sent = false;
+        let sendError: string | undefined;
+        if (shouldSend) {
+          const sendResult = await sendMediaFile(mediaSender, target, path);
+          if (sendResult.outcome !== 'sent') {
+            sendError = sendResult.outcome === 'failed' ? sendResult.error : '语音文件不存在。';
+            if (failOnSend) throw new Error(sendError);
+            logger.warn(`im-qqbot: 语音发送失败: ${sendError}`);
+          } else {
+            sent = true;
+            logger.info(`im-qqbot: 语音已发送到 ${target.scope}:${target.targetId}`);
+          }
+        }
+        return { path, bytes: bytes.length, sent, ...(sendError ? { sendError } : {}) };
+      };
+      if (args.background === true) {
+        const taskId = tasks.enqueue('语音合成', async taskSignal => {
+          await generateAndSend(abortSignal(timeoutMs, taskSignal), true);
+      }, async (id, _label, error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        await notifyFailure?.(target, `语音任务 ${id} 失败：${message}`);
+      });
+        return { taskId, sent: shouldSend };
       }
-      if (sendError) logger.warn(`im-qqbot: 语音发送失败: ${sendError}`);
-      return { path, bytes: bytes.length, sent: sendError === undefined && (args.reply === true || (typeof args.send === 'boolean' ? args.send : voice.autoSend)), ...(sendError ? { sendError } : {}) };
+      const result = await generateAndSend(abortSignal(timeoutMs, exec.signal), false);
+      return result;
     },
     timeoutMs: timeoutMs + 30_000,
   }));

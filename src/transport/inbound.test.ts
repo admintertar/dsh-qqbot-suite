@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { handleInbound, sessionFailureReply } from './inbound.ts';
+import { assembleAgentBody, handleInbound, sessionFailureReply } from './inbound.ts';
 import { SessionArchivedError, SessionBusyError } from '../session/errors.ts';
 import type { ImQQBotConfig } from '../config.ts';
 import type { QqInputRegistry } from './qq-input-origin.ts';
@@ -54,6 +54,21 @@ describe('sessionFailureReply', () => {
         expect(text).not.toContain(jargon);
       }
     }
+  });
+});
+
+describe('assembleAgentBody voice transcripts', () => {
+  it('includes an attachment ASR transcript once in the user message', () => {
+    const message = {
+      rawEventType: 'C2C_MESSAGE_CREATE', kind: 'c2c' as const, senderId: 'user-1',
+      content: '', messageId: 'message-1', timestamp: new Date(0).toISOString(),
+      attachments: [{ content_type: 'audio/silk', filename: 'voice.silk', size: 10, url: 'https://qq.example/voice.silk', asr_refer_text: '你会不会无聊啊？' }],
+    };
+    const body = assembleAgentBody(message, {}, 'c2c', logger);
+
+    expect(body?.match(/你会不会无聊啊？/g)).toHaveLength(1);
+    expect(body).toContain('[Voice message] 你会不会无聊啊？');
+    expect(body).not.toContain('- ASR:');
   });
 });
 

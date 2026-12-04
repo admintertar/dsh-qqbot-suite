@@ -1,7 +1,6 @@
 import { mediaFetch } from './system-proxy.ts';
 import { drawingPresets } from '../shared/drawing-providers.ts';
 import { drawingProviderFor } from '../shared/drawing-providers.ts';
-import { grantMedia } from './group-media.ts';
 import { suiteTool } from './suite-tools.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -12,6 +11,9 @@ import type { DrawingConfig } from '../config.ts';
 import { MEDIA_ROOT } from './media-cleaner.ts';
 import { readLimited } from './service-http.ts';
 import { downloadMediaBytes, imageExtension } from '../transport/attachment.ts';
+import { MediaTaskQueue } from './media-task-queue.ts';
+import { sendMediaFile, type MediaSenderLike } from './send-media.ts';
+import type { ReplyTarget } from '../types.ts';
 import type { Logger } from '../types.ts';
 
 interface ToolRegistry {
@@ -139,7 +141,15 @@ async function requestImage(
   throw new Error('Chat Completions 没有返回图片数据或图片链接。');
 }
 
-export function registerDrawingTool(ctx: Context, config: DrawingConfig, logger: Logger): void {
+export function registerDrawingTool(
+  ctx: Context,
+  config: DrawingConfig,
+  logger: Logger,
+  tasks?: MediaTaskQueue,
+  mediaSender?: MediaSenderLike,
+  targetForAgent?: (agent: unknown) => ReplyTarget | undefined,
+  notifyFailure?: (target: ReplyTarget, text: string) => Promise<void>,
+): void {
   if (!config.enabled) return;
   const provider = drawingProviderFor(config.baseUrl);
   if (provider !== 'custom') {
@@ -160,7 +170,7 @@ export function registerDrawingTool(ctx: Context, config: DrawingConfig, logger:
   const definition = {
     name: 'qqbot_draw_image',
     timeoutMs: config.timeoutMs + 5000,
-    description: '使用配置的 OpenAI 兼容绘图服务生成图片并保存到 QQ 媒体目录。将返回的路径传给 qqbot_send_file 可发送给当前会话。',
+    description: '使用配置的绘图服务生成图片并在后台发送到当前 QQ 会话。',
     parameters: {
       type: 'object',
       properties: {
@@ -178,22 +188,25 @@ export function registerDrawingTool(ctx: Context, config: DrawingConfig, logger:
       schema: {
         type: 'object',
         properties: {
-          path: { type: 'string' },
+          taskId: { type: 'string' },
           bytes: { type: 'integer' },
           protocol: { type: 'string' },
           model: { type: 'string' },
         },
-        required: ['path', 'bytes', 'protocol', 'model'],
+        required: ['taskId'],
         additionalProperties: false,
       },
       render: (_args: unknown, result: unknown): ContentBlock[] => {
-        const value = result as { path: string; protocol: string; model: string };
-        return [{ type: 'text', text: `已生成图片（${value.protocol} / ${value.model}）：${value.path}\n如需发送，请把该路径传给 qqbot_send_file。` }];
+        const value = result as { taskId: string };
+        return [{ type: 'text', text: `绘图任务已提交到后台（${value.taskId}），完成后会发送到当前 QQ 会话。` }];
       },
     },
     async execute(rawArgs: unknown, exec: { signal: AbortSignal; agent?: unknown }): Promise<Record<string, unknown>> {
       const args = rawArgs as DrawingArguments;
       if (typeof args.prompt !== 'string' || args.prompt.trim() === '') throw new Error('qqbot_draw_image: prompt 必填。');
+      if (!tasks || !mediaSender) throw new Error('绘图后台任务服务尚未就绪。');
+      const target = targetForAgent?.(exec.agent);
+      if (!target) throw new Error('无法确定绘图结果的 QQ 发送目标。');
       const prompt = args.prompt.trim();
       const useCharacter = typeof args.character === 'boolean'
         ? args.character
@@ -208,34 +221,42 @@ export function registerDrawingTool(ctx: Context, config: DrawingConfig, logger:
       const selected = provider !== 'custom' ? 'images' : args.protocol === 'images' || args.protocol === 'chat' || args.protocol === 'auto'
         ? args.protocol : config.protocol;
       const protocols: DrawingProtocol[] = selected === 'auto' ? ['images', 'chat'] : [selected];
-      const signal = timeoutSignal(config.timeoutMs, exec.signal);
-      let lastError: unknown;
-      for (const protocol of protocols) {
-        try {
-          const result = await requestImage(config, completePrompt,
-            typeof args.size === 'string' ? args.size : config.size,
-            model,
-            allowNsfw,
-            protocol, signal);
-          if (result.bytes.length === 0 || result.bytes.length > IMAGE_LIMIT) {
-            throw new Error('绘图结果为空或超过 25 MB。');
+      const taskId = tasks.enqueue('绘图', async taskSignal => {
+        const signal = timeoutSignal(config.timeoutMs, taskSignal);
+        let lastError: unknown;
+        let generatedPath: string | undefined;
+        for (const protocol of protocols) {
+          try {
+            const result = await requestImage(config, completePrompt,
+              typeof args.size === 'string' ? args.size : config.size,
+              model,
+              allowNsfw,
+              protocol, signal);
+            if (result.bytes.length === 0 || result.bytes.length > IMAGE_LIMIT) {
+              throw new Error('绘图结果为空或超过 25 MB。');
+            }
+            const extension = imageExtension(result.bytes);
+            if (!extension) throw new Error('绘图服务没有返回支持的图片格式。');
+            await mkdir(MEDIA_ROOT, { recursive: true });
+            generatedPath = join(MEDIA_ROOT, `draw-${Date.now()}-${randomUUID().slice(0, 8)}${extension}`);
+            await writeFile(generatedPath, result.bytes, { flag: 'wx' });
+            logger.info(`im-qqbot: 图片已生成 (${protocol}, ${result.bytes.length} bytes)`);
+            break;
+          } catch (error) {
+            if (!(error instanceof UnsupportedProtocol) || signal.aborted) throw error;
+            lastError = error;
+            logger.debug(`im-qqbot: 绘图协议 ${protocol} 失败: ${error instanceof Error ? error.message : String(error)}`);
           }
-          const extension = imageExtension(result.bytes);
-          if (!extension) throw new Error('绘图服务没有返回支持的图片格式。');
-          const directory = MEDIA_ROOT;
-          await mkdir(directory, { recursive: true });
-          const path = join(directory, `draw-${Date.now()}-${randomUUID().slice(0, 8)}${extension}`);
-          await writeFile(path, result.bytes, { flag: 'wx' });
-          grantMedia(exec.agent, path);
-          logger.info(`im-qqbot: 图片已生成 (${protocol}, ${result.bytes.length} bytes)`);
-          return { path, bytes: result.bytes.length, protocol, model };
-        } catch (error) {
-          if (!(error instanceof UnsupportedProtocol) || signal.aborted) throw error;
-          lastError = error;
-          logger.debug(`im-qqbot: 绘图协议 ${protocol} 失败: ${error instanceof Error ? error.message : String(error)}`);
         }
-      }
-      throw lastError instanceof Error ? lastError : new Error(String(lastError ?? '绘图请求失败。'));
+        if (!generatedPath) throw lastError instanceof Error ? lastError : new Error(String(lastError ?? '绘图请求失败。'));
+        const sent = await sendMediaFile(mediaSender, target, generatedPath);
+        if (sent.outcome !== 'sent') throw new Error(sent.outcome === 'failed' ? sent.error : '绘图文件不存在。');
+        logger.info(`im-qqbot: 绘图已发送到 ${target.scope}:${target.targetId}`);
+      }, async (id, _label, error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        await notifyFailure?.(target, `绘图任务 ${id} 失败：${message}`);
+      });
+      return { taskId };
     },
   };
 

@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import { ConfigSchema } from '../config.ts';
 import type { Logger } from '../types.ts';
+import { MediaTaskQueue } from './media-task-queue.ts';
+import type { MediaSenderLike } from './send-media.ts';
+import type { ReplyTarget } from '../types.ts';
 
 const logger: Logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
 const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]);
@@ -34,6 +37,18 @@ function serviceContext() {
     definitions,
     execute,
   };
+}
+
+function mediaRuntime() {
+  const tasks = new MediaTaskQueue(logger);
+  const target: ReplyTarget = { scope: 'c2c', targetId: 'user-1' };
+  const mediaSender: MediaSenderLike = {
+    sendImage: vi.fn(async () => ({ upload: { file_uuid: 'image-id' } })),
+    sendVideo: vi.fn(async () => ({ upload: { file_uuid: 'video-id' } })),
+    sendVoice: vi.fn(async () => ({ upload: { file_uuid: 'voice-id' } })),
+    sendFile: vi.fn(async () => ({ upload: { file_uuid: 'file-id' } })),
+  };
+  return { tasks, target, mediaSender, targetForAgent: () => target, notifyFailure: vi.fn(async () => {}) };
 }
 
 async function loadMediaModules(directory: string) {
@@ -70,17 +85,19 @@ describe('extension media tools', () => {
       baseUrl: 'https://draw.example/v1', apiKey: 'secret', model: 'image-model', protocol: 'images',
     } });
     const service = serviceContext();
+    const runtime = mediaRuntime();
 
-    modules.drawing.registerDrawingTool(service.ctx, config.drawing, logger);
+    modules.drawing.registerDrawingTool(service.ctx, config.drawing, logger, runtime.tasks, runtime.mediaSender, runtime.targetForAgent, runtime.notifyFailure);
     const draw = service.definitions.get('qqbot_draw_image');
-    const result = await draw?.execute?.({ prompt: '蓝汐自拍' }, { signal: new AbortController().signal });
+    const result = await draw?.execute?.({ prompt: '蓝汐自拍' }, { signal: new AbortController().signal, agent: { id: 'agent-1' } });
+    await runtime.tasks.whenIdle();
     const payload = JSON.parse(String(response.mock.calls[0]?.[0] && response.mock.calls[0]?.[1]?.body)) as {
       prompt: string;
       model: string;
     };
 
-    expect(result).toMatchObject({ protocol: 'images', model: 'image-model', bytes: png.length });
-    expect(String(result?.path)).toMatch(/draw-.*\.png$/);
+    expect(result).toMatchObject({ taskId: expect.any(String) });
+    expect(runtime.mediaSender.sendImage).toHaveBeenCalledWith(runtime.target, expect.objectContaining({ localPath: expect.stringMatching(/draw-.*\.png$/) }));
     expect(payload).toMatchObject({ model: 'image-model' });
     expect(payload.prompt).toContain(config.drawing.characterPrompt);
     expect(response).toHaveBeenCalledWith('https://draw.example/v1/images/generations', expect.any(Object));
@@ -97,8 +114,10 @@ describe('extension media tools', () => {
       enabled: true, baseUrl: 'https://img.pipiwangcom.com/api/v1', apiKey: 'secret', model: 'image-1',
     } }).drawing;
     const service = serviceContext();
-    modules.drawing.registerDrawingTool(service.ctx, config, logger);
-    await service.definitions.get('qqbot_draw_image')?.execute?.({ prompt: 'portrait', nsfw: true }, { signal: new AbortController().signal });
+    const runtime = mediaRuntime();
+    modules.drawing.registerDrawingTool(service.ctx, config, logger, runtime.tasks, runtime.mediaSender, runtime.targetForAgent, runtime.notifyFailure);
+    await service.definitions.get('qqbot_draw_image')?.execute?.({ prompt: 'portrait', nsfw: true }, { signal: new AbortController().signal, agent: { id: 'agent-1' } });
+    await runtime.tasks.whenIdle();
 
     const body = JSON.parse(String(response.mock.calls[0]?.[1]?.body)) as Record<string, unknown>;
     expect(body).toMatchObject({ model: 'image-2', nsfw: true, quality: '1k' });
@@ -127,8 +146,10 @@ describe('extension media tools', () => {
       enabled: true, baseUrl, apiKey: 'secret', model,
     } }).drawing;
     const service = serviceContext();
-    modules.drawing.registerDrawingTool(service.ctx, config, logger);
-    await service.definitions.get('qqbot_draw_image')?.execute?.({ prompt: 'portrait', nsfw }, { signal: new AbortController().signal });
+    const runtime = mediaRuntime();
+    modules.drawing.registerDrawingTool(service.ctx, config, logger, runtime.tasks, runtime.mediaSender, runtime.targetForAgent, runtime.notifyFailure);
+    await service.definitions.get('qqbot_draw_image')?.execute?.({ prompt: 'portrait', nsfw }, { signal: new AbortController().signal, agent: { id: 'agent-1' } });
+    await runtime.tasks.whenIdle();
 
     const body = JSON.parse(String(response.mock.calls[0]?.[1]?.body)) as Record<string, unknown>;
     expect(body).not.toHaveProperty('nsfw');
@@ -148,12 +169,15 @@ describe('extension media tools', () => {
       baseUrl: 'https://draw.example/v1', model: 'image-model', protocol: 'auto',
     } });
     const service = serviceContext();
+    const runtime = mediaRuntime();
 
-    modules.drawing.registerDrawingTool(service.ctx, config.drawing, logger);
+    modules.drawing.registerDrawingTool(service.ctx, config.drawing, logger, runtime.tasks, runtime.mediaSender, runtime.targetForAgent, runtime.notifyFailure);
     const draw = service.definitions.get('qqbot_draw_image');
-    const result = await draw?.execute?.({ prompt: '夜空中的风筝' }, { signal: new AbortController().signal });
+    const result = await draw?.execute?.({ prompt: '夜空中的风筝' }, { signal: new AbortController().signal, agent: { id: 'agent-1' } });
+    await runtime.tasks.whenIdle();
 
-    expect(result).toMatchObject({ protocol: 'chat', model: 'image-model', bytes: png.length });
+    expect(result).toMatchObject({ taskId: expect.any(String) });
+    expect(runtime.mediaSender.sendImage).toHaveBeenCalledOnce();
     expect(response.mock.calls.map(([url]) => url)).toEqual([
       'https://draw.example/v1/images/generations',
       'https://draw.example/v1/chat/completions',
@@ -173,19 +197,41 @@ describe('extension media tools', () => {
       ttsModel: 'voice-model', ttsVoice: 'neutral', autoSend: true,
     } });
     const service = serviceContext();
+    const runtime = mediaRuntime();
 
-    modules.voice.registerVoiceTools(service.ctx, config.voice, config.sendFile, config.cwd, logger);
+    modules.voice.registerVoiceTools(service.ctx, config.voice, config.sendFile, config.cwd, logger, runtime.tasks, runtime.mediaSender, runtime.targetForAgent, runtime.notifyFailure);
     const speak = service.definitions.get('qq_voice_say');
-    const result = await speak?.execute?.({ text: '你好' }, { signal: new AbortController().signal, agent: { id: 'agent-1' } });
+    const result = await speak?.execute?.({ text: '你好', background: true }, { signal: new AbortController().signal, agent: { id: 'agent-1' } });
+    await runtime.tasks.whenIdle();
     const request = response.mock.calls[0]?.[1];
 
-    expect(result).toMatchObject({ bytes: audio.length, sent: true });
-    expect(String(result?.path)).toMatch(/voice-.*\.wav$/);
+    expect(result).toMatchObject({ taskId: expect.any(String), sent: true });
     expect(request).toMatchObject({ method: 'POST', headers: expect.objectContaining({ authorization: 'Bearer secret' }) });
     expect(JSON.parse(String(request?.body))).toMatchObject({ model: 'voice-model', voice: 'neutral', input: '你好' });
-    expect(service.execute).toHaveBeenCalledWith(expect.objectContaining({
-      name: 'qqbot_send_file', arguments: { file_path: result?.path }, agent: { id: 'agent-1' },
+    expect(runtime.mediaSender.sendVoice).toHaveBeenCalledWith(runtime.target, expect.objectContaining({ localPath: expect.stringMatching(/voice-.*\.wav$/) }));
+  });
+
+  it('keeps TTS in the current tool call unless background is explicitly enabled', async () => {
+    const directory = tempDirectory();
+    const modules = await loadMediaModules(directory);
+    const response = vi.fn(async () => new Response(Buffer.from('RIFF-test-audio'), {
+      status: 200, headers: { 'content-type': 'audio/wav' },
     }));
+    vi.stubGlobal('fetch', response);
+    const config = ConfigSchema({ appId: 'bot', appSecret: 'test', voice: {
+      ttsBaseUrl: 'https://tts.example', ttsProtocol: 'openai', autoSend: false,
+    } });
+    const service = serviceContext();
+    const runtime = mediaRuntime();
+    modules.voice.registerVoiceTools(service.ctx, config.voice, config.sendFile, config.cwd, logger,
+      runtime.tasks, runtime.mediaSender, runtime.targetForAgent, runtime.notifyFailure);
+    const result = await service.definitions.get('qq_voice_say')?.execute?.({ text: '同步语音' }, {
+      signal: new AbortController().signal, agent: { id: 'agent-1' },
+    });
+
+    expect(result).toMatchObject({ sent: false, path: expect.stringMatching(/voice-.*\.wav$/) });
+    expect(response).toHaveBeenCalledOnce();
+    expect(runtime.mediaSender.sendVoice).not.toHaveBeenCalled();
   });
 
   it('transcribes external ASR responses and trusts QQ-native transcripts without an external request', async () => {

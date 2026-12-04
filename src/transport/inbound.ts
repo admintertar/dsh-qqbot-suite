@@ -29,7 +29,7 @@ import { grantMedia } from '../media/group-media.ts';
 
 // ── 类型定义 ──
 
-interface ProcessedMessage {
+export interface ProcessedMessage {
   rawEventType: string;
   kind: 'c2c' | 'group';
   senderId: string;
@@ -62,7 +62,7 @@ interface MentionState {
   implicit?: boolean;
 }
 
-interface MiddlewareState {
+export interface MiddlewareState {
   quote?: ResolvedQuote;
   history?: HistoryEntry[];
   gateHistory?: HistoryEntry[];
@@ -206,7 +206,7 @@ export async function handleInbound(
 /**
  * 组装 agentBody — AI 实际看到的完整上下文
  */
-function assembleAgentBody(
+export function assembleAgentBody(
   msg: ProcessedMessage,
   state: MiddlewareState,
   scope: ChatScope,
@@ -327,12 +327,10 @@ function buildDynamicCtx(msg: ProcessedMessage, state: MiddlewareState): string 
       lines.push(`- ${renderMediaLine(kind, att.filename, d?.localPath, att.url, att.size)}`);
     }
 
-    // 语音：有 ASR 文本才带文本，否则只带链接（纯文本模型无法消费音频）
+    // 当前语音的 ASR 文本已作为 [Voice message] 正文传入，动态上下文只补无转写时的音频链接。
     if (voices.length > 0) {
       const asrTexts = voices.map(a => a.asr_refer_text).filter(Boolean);
-      if (asrTexts.length > 0) {
-        lines.push(`- ASR: ${asrTexts.join(' | ')}`);
-      } else {
+      if (asrTexts.length === 0) {
         const urls = voices.map(a => a.url).filter(Boolean);
         if (urls.length > 0) lines.push(`- Voice: ${urls.join(', ')}`);
       }

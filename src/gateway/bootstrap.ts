@@ -36,6 +36,7 @@ import { registerSendFileTool, type MediaSenderLike } from '../media/send-file-t
 import { registerDrawingTool } from '../media/drawing-tool.ts';
 import { registerVoiceTools } from '../media/voice-tools.ts';
 import { registerMemeTool } from '../media/meme-tool.ts';
+import { MediaTaskQueue } from '../media/media-task-queue.ts';
 import { ProactiveGreeting } from '../features/proactive-greeting.ts';
 import { DeliverablesDeliverer } from '../transport/deliverables.ts';
 import { GROUP_SAFE_PRESET } from '../shared/group-preset.ts';
@@ -143,6 +144,16 @@ export async function bootstrapGateway(
     sendFile: (target, source, opts) => bot.sendFile(resolveReplyTarget(target, replyLimiter, false), source, opts),
   };
 
+  const mediaTasks = new MediaTaskQueue(logger, { concurrency: 2, maxQueued: 50 });
+  const mediaTargetForAgent = (agent: unknown) => {
+    const agentId = (agent as { id?: unknown } | undefined)?.id;
+    if (typeof agentId !== 'string') return undefined;
+    return turnTracker.targetFor(agentId) ?? manager.findByAgent(agent as import('../session/types.ts').DshAgent)?.replyTarget;
+  };
+  const notifyMediaTaskFailure = async (target: import('../types.ts').ReplyTarget, text: string) => {
+    await bot.sendMarkdown(resolveReplyTarget(target, replyLimiter, false), text);
+  };
+
   // 交付物投递：present 声明的文件在轮末发送到当前会话（outbound 路由触发）
   const deliverablesDeliverer = new DeliverablesDeliverer(sender, mediaSender, config, logger);
 
@@ -222,8 +233,8 @@ export async function bootstrapGateway(
 
   // ── 附件发送工具注册（qqbot_send_file，发送器见上方 mediaSender） ──
   registerSendFileTool(ctx, mediaSender, manager, config, logger, turnTracker);
-  registerDrawingTool(ctx, config.drawing, logger);
-  registerVoiceTools(ctx, config.voice, config.sendFile, config.cwd, logger);
+  registerDrawingTool(ctx, config.drawing, logger, mediaTasks, mediaSender, mediaTargetForAgent, notifyMediaTaskFailure);
+  registerVoiceTools(ctx, config.voice, config.sendFile, config.cwd, logger, mediaTasks, mediaSender, mediaTargetForAgent, notifyMediaTaskFailure);
   registerMemeTool(ctx, config.meme, config.sendFile, config.cwd, logger);
 
   // The restriction lives in the preset itself so desktop-initiated resumes inherit it too.
@@ -255,6 +266,8 @@ export async function bootstrapGateway(
         questionChannel.uninstall();
         disposeMiddlewares();
         greeting.dispose();
+        mediaTasks.stop();
+        await mediaTasks.whenIdle();
         await manager.disposeAll();
         bot.stop();
       };
