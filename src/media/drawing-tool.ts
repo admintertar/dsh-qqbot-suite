@@ -24,6 +24,7 @@ interface DrawingArguments {
   model?: unknown;
   protocol?: unknown;
   character?: unknown;
+  nsfw?: unknown;
 }
 
 type DrawingProtocol = 'images' | 'chat';
@@ -89,13 +90,17 @@ async function requestImage(
   prompt: string,
   size: string,
   model: string,
+  nsfw: boolean,
   protocol: DrawingProtocol,
   signal: AbortSignal,
 ): Promise<{ bytes: Buffer; mime: string }> {
   if (protocol === 'images') {
     const provider = drawingProviderFor(config.baseUrl);
     const params = provider === 'volc-plan' ? { output_format: 'png', watermark: true, response_format: 'url' }
-      : { n: 1, response_format: 'b64_json', ...(provider === 'pipi' ? { quality: model === 'image-2' ? '1k' : 'auto' } : {}) };
+      : { n: 1, response_format: 'b64_json', ...(provider === 'pipi' ? {
+        quality: model === 'image-2' ? '1k' : 'auto',
+        ...(model === 'image-2' && nsfw ? { nsfw: true } : {}),
+      } : {}) };
     const payload = await postJson(config, '/images/generations', { model, prompt, size, ...params }, signal);
     const data = payload.data;
     const item = Array.isArray(data) ? data[0] as Record<string, unknown> | undefined : undefined;
@@ -164,6 +169,7 @@ export function registerDrawingTool(ctx: Context, config: DrawingConfig, logger:
         model: { type: 'string', description: '绘图模型 ID。' },
         protocol: { type: 'string', enum: ['auto', 'images', 'chat'] },
         character: { type: 'boolean', description: '是否附加角色外观设定。' },
+        nsfw: { type: 'boolean', description: '请求生成成人向内容。仅皮皮智绘支持。皮皮供应商会自动切换到 image-2 并发送 nsfw=true，其他供应商忽略此参数。' },
       },
       required: ['prompt'],
       additionalProperties: false,
@@ -195,7 +201,11 @@ export function registerDrawingTool(ctx: Context, config: DrawingConfig, logger:
       const completePrompt = useCharacter && config.characterPrompt
         ? `${prompt}\n\n角色设定：${config.characterPrompt}`
         : prompt;
-      const selected = drawingProviderFor(config.baseUrl) !== 'custom' ? 'images' : args.protocol === 'images' || args.protocol === 'chat' || args.protocol === 'auto'
+      const provider = drawingProviderFor(config.baseUrl);
+      const allowNsfw = provider === 'pipi' && args.nsfw === true;
+      const requestedModel = typeof args.model === 'string' ? args.model : config.model;
+      const model = allowNsfw ? 'image-2' : requestedModel;
+      const selected = provider !== 'custom' ? 'images' : args.protocol === 'images' || args.protocol === 'chat' || args.protocol === 'auto'
         ? args.protocol : config.protocol;
       const protocols: DrawingProtocol[] = selected === 'auto' ? ['images', 'chat'] : [selected];
       const signal = timeoutSignal(config.timeoutMs, exec.signal);
@@ -204,7 +214,8 @@ export function registerDrawingTool(ctx: Context, config: DrawingConfig, logger:
         try {
           const result = await requestImage(config, completePrompt,
             typeof args.size === 'string' ? args.size : config.size,
-            typeof args.model === 'string' ? args.model : config.model,
+            model,
+            allowNsfw,
             protocol, signal);
           if (result.bytes.length === 0 || result.bytes.length > IMAGE_LIMIT) {
             throw new Error('绘图结果为空或超过 25 MB。');
@@ -217,7 +228,7 @@ export function registerDrawingTool(ctx: Context, config: DrawingConfig, logger:
           await writeFile(path, result.bytes, { flag: 'wx' });
           grantMedia(exec.agent, path);
           logger.info(`im-qqbot: 图片已生成 (${protocol}, ${result.bytes.length} bytes)`);
-          return { path, bytes: result.bytes.length, protocol, model: typeof args.model === 'string' ? args.model : config.model };
+          return { path, bytes: result.bytes.length, protocol, model };
         } catch (error) {
           if (!(error instanceof UnsupportedProtocol) || signal.aborted) throw error;
           lastError = error;

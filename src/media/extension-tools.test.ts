@@ -86,6 +86,55 @@ describe('extension media tools', () => {
     expect(response).toHaveBeenCalledWith('https://draw.example/v1/images/generations', expect.any(Object));
   });
 
+  it('sends the NSFW flag only to Pipi Grok image-2 when enabled', async () => {
+    const directory = tempDirectory();
+    const modules = await loadMediaModules(directory);
+    const response = vi.fn(async () => new Response(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', response);
+    const config = ConfigSchema({ appId: 'bot', appSecret: 'test', drawing: {
+      enabled: true, baseUrl: 'https://img.pipiwangcom.com/api/v1', apiKey: 'secret', model: 'image-1',
+    } }).drawing;
+    const service = serviceContext();
+    modules.drawing.registerDrawingTool(service.ctx, config, logger);
+    await service.definitions.get('qqbot_draw_image')?.execute?.({ prompt: 'portrait', nsfw: true }, { signal: new AbortController().signal });
+
+    const body = JSON.parse(String(response.mock.calls[0]?.[1]?.body)) as Record<string, unknown>;
+    expect(body).toMatchObject({ model: 'image-2', nsfw: true, quality: '1k' });
+    expect(response.mock.calls[0]?.[0]).toBe('https://img.pipiwangcom.com/api/v1/images/generations');
+  });
+
+  it.each([
+    { label: 'Pipi when the call does not request NSFW', baseUrl: 'https://img.pipiwangcom.com/api/v1', model: 'image-1', nsfw: false, resultUrl: '', expectedModel: 'image-1' },
+    { label: 'Volcengine Agent Plan even when the call requests NSFW', baseUrl: 'https://ark.cn-beijing.volces.com/api/plan/v3', model: 'doubao-seedream-5.0-pro', nsfw: true, resultUrl: 'https://ark.cn-beijing.volces.com/api/plan/v3/generated.png', expectedModel: 'doubao-seedream-5.0-pro' },
+  ])('does not send the NSFW flag for $label', async ({ baseUrl, model, nsfw, resultUrl, expectedModel }) => {
+    const directory = tempDirectory();
+    const modules = await loadMediaModules(directory);
+    const response = vi.fn(async (url: string | URL) => {
+      if (String(url).endsWith('/images/generations') && resultUrl) {
+        return new Response(JSON.stringify({ data: [{ url: resultUrl }] }), {
+          status: 200, headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (String(url).endsWith('.png')) return new Response(png, { status: 200, headers: { 'content-type': 'image/png' } });
+      return new Response(JSON.stringify({ data: [{ b64_json: png.toString('base64') }] }), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', response);
+    const config = ConfigSchema({ appId: 'bot', appSecret: 'test', drawing: {
+      enabled: true, baseUrl, apiKey: 'secret', model,
+    } }).drawing;
+    const service = serviceContext();
+    modules.drawing.registerDrawingTool(service.ctx, config, logger);
+    await service.definitions.get('qqbot_draw_image')?.execute?.({ prompt: 'portrait', nsfw }, { signal: new AbortController().signal });
+
+    const body = JSON.parse(String(response.mock.calls[0]?.[1]?.body)) as Record<string, unknown>;
+    expect(body).not.toHaveProperty('nsfw');
+    expect(body.model).toBe(expectedModel);
+  });
+
   it('falls back from unsupported Images API to an inline Chat Completions image', async () => {
     const directory = tempDirectory();
     const modules = await loadMediaModules(directory);
