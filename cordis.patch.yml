@@ -25,3 +25,9 @@
         processingTimeoutMs: 1800000
         historyLimit: 10
         debug: false
+    - id: qqbot-suite-skill-filesystem
+      name: '@deepseek-ai/dsh-skill-filesystem'
+      config:
+        providerName: qqbot-suite-bundled
+        includeDefaultRoots: false
+        bundledSkillDir: !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('dsh-qqbot-suite/package.json')), '.dsh', 'skills')

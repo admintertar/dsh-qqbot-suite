@@ -17,6 +17,17 @@
     "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
+  "files": [
+    ".dsh/skills/",
+    "assets/",
+    "lib/",
+    "locale/",
+    "cordis.patch.yml",
+    "package.json",
+    "README.md",
+    "README_EN.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "tsc && tsdown --config tsdown.client.config.ts",
     "build:client": "tsdown --config tsdown.client.config.ts",
