@@ -89,10 +89,13 @@ export function registerVoiceTools(
   const { base: ttsBase, key: ttsKey } = voiceEndpoint(voice, 'tts');
   const ttsProtocol = voice.ttsProtocol;
   const asr = asrSettings(voice);
+  const fishGuidance = ttsProtocol === 'fish-audio'
+    ? ' 当前供应商为 Fish Audio：可在 text 中使用简短的方括号情绪标签（如 [happy]、[calm]、[empathetic]），放在对应短句开头并与语气相符；保持原意，不添加用户未要求的表演效果。优先使用已配置的 Fish Audio 音色。需要更详细的标签、分句和发音指导时，遵循内置 fish-audio-tts Skill。'
+    : '';
 
   tools.register(suiteTool({
     name: 'qq_voice_say',
-    description: '将文本合成为语音。background=true 时把合成和发送交给后台，工具立即返回任务编号，适合耗时较长且主会话需要继续处理的任务。background=false 或省略时在当前会话回合内完成。生成独立语音内容时保持普通文字回复。用于直接以语音回答用户时设置 reply=true，text 填最终回复内容，语音成功发送后本轮无需再发重复文字。',
+    description: `将文本合成为语音。background=true 时把合成和发送交给后台，工具立即返回任务编号，适合耗时较长且主会话需要继续处理的任务。background=false 或省略时在当前会话回合内完成。生成独立语音内容时保持普通文字回复。用于直接以语音回答用户时设置 reply=true，text 填最终回复内容，语音成功发送后本轮无需再发重复文字。${fishGuidance}`,
     parameters: {
       type: 'object',
       properties: {
