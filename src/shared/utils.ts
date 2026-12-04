@@ -88,12 +88,19 @@ function findProfileBySymlink(baseDir: string): string | null {
     return null;
   }
   const match = (name: string): string | null => {
-    const linked = resolve(profilesRoot, name, 'node_modules', '@tencent-connect', 'dsh-qqbot');
-    try {
-      return realpathSync(linked) === realBase ? resolve(profilesRoot, name) : null;
-    } catch {
-      return null; // 该 profile 未装本插件或链接损坏
+    const links = [
+      resolve(profilesRoot, name, 'node_modules', 'dsh-qqbot-suite'),
+      resolve(profilesRoot, name, 'node_modules', 'qqbot-suite'),
+      resolve(profilesRoot, name, 'node_modules', '@tencent-connect', 'dsh-qqbot'),
+    ];
+    for (const linked of links) {
+      try {
+        if (realpathSync(linked) === realBase) return resolve(profilesRoot, name);
+      } catch {
+        // This profile does not contain this package path.
+      }
     }
+    return null;
   };
   const current = currentProfileName();
   if (current !== undefined) {

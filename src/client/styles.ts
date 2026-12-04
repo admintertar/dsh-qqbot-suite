@@ -22,9 +22,9 @@ function installStyles(id: string, css: string): Retain {
   if (typeof document === 'undefined') return () => undefined;
   const existing = document.getElementById(id);
   const style = existing ?? document.createElement('style');
+  if (style.textContent !== css) style.textContent = css;
   if (existing === null) {
     style.id = id;
-    style.textContent = css;
     document.head.appendChild(style);
   }
   style.dataset.users = String(Number(style.dataset.users ?? 0) + 1);
@@ -51,11 +51,14 @@ const BIND_PANEL_CSS = `
 .imqb-row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 /* 主面板页面容器（layout.selectPanel 目标）：滚动 + 留白 */
 .imqb-pluginPage {
-  height: 100%; min-height: 0; overflow: auto; box-sizing: border-box;
-  padding: 24px clamp(16px, 4vw, 48px) 32px;
+  display: flex; flex-direction: column; width: 100%; max-width: 100%; height: 100%; min-height: 0; overflow: hidden; box-sizing: border-box;
+  padding: 24px clamp(16px, 4vw, 48px) 0;
   color: var(--dsw-alias-label-primary); font-family: var(--dsw-font-family);
+  background: var(--dsw-alias-bg-layer-1, Canvas);
 }
-.imqb-pluginPageContent { max-width: 680px; margin: 0 auto; }
+.imqb-pluginPage::-webkit-scrollbar { width: 0; height: 0; }
+.imqb-pluginPageContent { display: flex; flex: 1; width: 100%; max-width: 680px; min-height: 0; min-width: 0; margin: 0 auto; box-sizing: border-box; }
+.imqb-pluginPageContent > * { flex: 1; width: 100%; min-width: 0; min-height: 0; }
 .imqb-pageTitle { margin: 0 0 12px; font-size: 20px; line-height: 1.5; font-weight: 600; }
 .imqb-pageDescription { margin: 0 0 16px; font-size: 13px; color: var(--dsw-alias-label-secondary); }
 .imqb-form { display: flex; flex-direction: column; gap: 12px; width: min(320px, 100%); box-sizing: border-box; }
@@ -109,30 +112,52 @@ const BIND_PANEL_CSS = `
 `;
 
 const CONFIG_PANEL_CSS = `
-.imqb-cfg-form { display: flex; flex-direction: column; width: 100%; min-width: 0; color: var(--dsw-alias-label-primary); }
-.imqb-cfg-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+/* 主页和设置页共用同一布局，只有表单内容滚动。 */
+.imqb-cfg-layout { display: grid; width: 100%; max-width: 100%; height: 100%; min-height: 0; min-width: 0; overflow: hidden; grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); box-sizing: border-box; }
+.imqb-cfg-tabs, .imqb-cfg-panel, .imqb-cfg-footer { min-width: 0; }
+.imqb-cfg-layout { --imqb-form-gutter: clamp(8px, 2%, 16px); }
+.imqb-cfg-panel { min-height: 0; min-width: 0; max-width: 100%; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; box-sizing: border-box; padding: 0 var(--imqb-form-gutter) 6px; }
+.imqb-cfg-panel { container-type: inline-size; }
+.imqb-cfg-panel, .imqb-cfg-panel * { scrollbar-width: none; }
+.imqb-cfg-panel::-webkit-scrollbar, .imqb-cfg-panel *::-webkit-scrollbar { width: 0; height: 0; display: none; }
+.imqb-cfg-layout { background: var(--dsw-alias-bg-layer-1, Canvas); overflow-wrap: anywhere; }
+.imqb-cfg-panel :is(.imqb-cfg-input, .imqb-combo-input, .imqb-cfg-number, input, select, textarea) { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.imqb-cfg-layout > :is(.imqb-cfg-tabs, .imqb-cfg-footer) { padding-inline: var(--imqb-form-gutter); }
+.imqb-cfg-layout .imqb-cfg-footer { margin-top: 0; }
+.imqb-pluginPage .imqb-cfg-footer { margin-top: 0; }
+.imqb-cfg-form { display: flex; flex-direction: column; width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; color: var(--dsw-alias-label-primary); }
+.imqb-cfg-tabs { display: flex; min-width: 0; max-width: 100%; flex-wrap: wrap; gap: 4px; overflow: hidden; padding: 4px 0 10px; border-bottom: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); box-sizing: border-box; }
+.imqb-cfg-tab { flex: 0 0 auto; min-height: 34px; padding: 0 14px; border: 0; border-radius: var(--dsw-radius-md); background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 13px; cursor: pointer; }
+.imqb-cfg-tab:hover { background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); }
+.imqb-cfg-tab.is-active { background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-primary); font-weight: 600; }
+.imqb-cfg-tab:focus-visible { outline: 2px solid var(--dsw-alias-label-secondary); outline-offset: 2px; }
+
+.imqb-cfg-quantity { display: flex; justify-content: flex-end; align-items: center; min-width: 0; gap: 8px; }
+.imqb-cfg-number { width: 84px; }
+.imqb-cfg-select { box-sizing: border-box; max-width: 100%; min-height: 36px; padding: 0 12px; border: 0; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-module-platform, var(--dsw-alias-bg-layer-2)); color: var(--dsw-alias-label-primary); font: inherit; }
+.imqb-cfg-fields { width: 100%; max-width: 100%; border: 0; padding: 0; margin: 0; min-width: 0; box-sizing: border-box; }
 .imqb-cfg-group-title {
   padding: 14px 0 2px; font-size: 12px; font-weight: 600; line-height: 18px;
   color: var(--dsw-alias-label-secondary);
 }
-.imqb-cfg-field { display: flex; flex-direction: column; gap: 6px; padding: 12px 0; }
-.imqb-cfg-field + .imqb-cfg-field { border-top: 0.5px solid var(--dsw-alias-border-l2); }
-.imqb-cfg-head { display: flex; align-items: center; gap: 8px; min-height: 28px; }
-.imqb-cfg-label {
-  flex: 1; min-width: 0; font-size: 13px; font-weight: 500; line-height: 1.5;
-  color: var(--dsw-alias-label-primary);
-}
+.imqb-cfg-field { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) minmax(0, 46%); align-items: center; gap: 24px; padding: 16px 0; border-bottom: .5px solid var(--dsw-alias-border-l2); }
+.imqb-cfg-field:last-child { border-bottom: none; }
+.imqb-cfg-caption, .imqb-cfg-control { display: flex; flex-direction: column; min-width: 0; gap: 4px; }
+.imqb-cfg-control { align-items: flex-end; gap: 6px; }
+.imqb-cfg-control > * { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.imqb-cfg-control > :is(.imqb-cfg-input, .imqb-cfg-textarea, .imqb-combo) { width: 100%; }
+.imqb-cfg-label { font-size: 14px; font-weight: 400; line-height: 22px; color: var(--dsw-alias-label-primary); }
 .imqb-cfg-help { margin: 0; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }
-.imqb-cfg-hint { margin: 0; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-tertiary); }
+.imqb-cfg-hint { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); }
 .imqb-cfg-textarea { box-sizing: border-box; width: 100%; min-height: 68px; padding: 8px 12px; resize: vertical; border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-3); font: inherit; color: var(--dsw-alias-label-primary); line-height: 1.5; }
 .imqb-cfg-textarea:focus-visible { outline: 2px solid var(--dsw-alias-label-secondary); outline-offset: 2px; }
-/* Preserve the QQ settings draft and readback feedback in the sticky footer. */
+/* Keep save actions in the normal document flow so content can scroll past them. */
 .imqb-cfg-footer {
-  position: sticky; bottom: 0; z-index: 1; display: flex; align-items: center;
+  display: flex; min-width: 0; max-width: 100%; align-items: center;
   flex-wrap: wrap; gap: 8px; margin-top: 16px; padding: 12px 0;
-  border-top: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1);
+  border-top: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); box-sizing: border-box;
 }
-.imqb-cfg-footer-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.imqb-cfg-footer-actions { display: flex; min-width: 0; align-items: center; gap: 8px; margin-left: auto; }
 .imqb-cfg-feedback { display: flex; align-items: center; gap: 12px; padding: 12px 0; }
 .imqb-cfg-feedback p { flex: 1; min-width: 0; }
 .imqb-cfg-form .imqb-cmd-inline { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
@@ -150,19 +175,23 @@ const CONFIG_PANEL_CSS = `
 .imqb-cfg-summary:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color); outline-offset: 2px; border-radius: var(--dsw-radius-sm); }
 .imqb-cfg-directory-feedback { display: flex; align-items: flex-start; gap: 8px; }
 .imqb-cfg-directory-feedback p { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+@container (max-width: 440px) {
+  .imqb-cfg-field { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .imqb-cfg-control { align-items: flex-start; }
+}
 @media (max-width: 480px) {
-  .imqb-cfg-head:has([role=tablist]) { align-items: stretch; flex-direction: column; }
-  .imqb-cfg-selector-head { align-items: stretch; flex-direction: column; }
   .imqb-cfg-note { flex-basis: 100%; }
 }
 .imqb-cfg-note { flex: 1; min-width: 0; margin: 0; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-tertiary); }
 .imqb-cfg-note--error { color: var(--dsw-alias-state-error-primary); }
 .imqb-cfg-note--ok { color: var(--dsw-alias-label-secondary); }
 /* cwd 输入框：路径用等宽字体 */
-.imqb-cfg-input { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.imqb-cfg-input { width: 100%; }
 /* 组合框：输入框 + 候选面板（模型 / 预设） */
-.imqb-combo { position: relative; }
+.imqb-combo { position: relative; min-width: 0; }
 .imqb-combo-input { width: 100%; }
+/* Empty model and preset fields describe the effective inherited choice. */
+.imqb-combo-input input::placeholder { color: var(--dsw-alias-label-secondary); opacity: 1; }
 .imqb-combo-panel {
   position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 20;
   box-sizing: border-box; max-height: 320px; overflow-y: auto; padding: 4px;

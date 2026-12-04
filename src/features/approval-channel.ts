@@ -62,6 +62,7 @@ export interface ApprovalChannelSenderLike {
 
 /** 配置投影（审批按钮校验 allowlist 用） */
 export interface ApprovalChannelConfigLike {
+  gate?: { files: { adminOpenids: readonly string[] } };
   access: {
     c2cMode: 'open' | 'allowlist' | 'disabled';
     c2cAllow: readonly string[];
@@ -201,9 +202,10 @@ export class ApprovalChannel {
     }
 
     // 白名单模式下审批只认名单内用户；点击者身份缺失同样拒绝（fail-closed，#94-3）
-    const clicker = event.group_member_openid ?? event.user_openid;
-    if (this.config.access.c2cMode === 'allowlist'
-      && (!clicker || !this.config.access.c2cAllow.includes(clicker))) {
+    const clicker = scope === 'group' ? event.group_member_openid : event.user_openid;
+    const permitted = scope === 'group' ? !!clicker && this.config.gate?.files.adminOpenids.includes(clicker)
+      : this.config.access.c2cMode === 'open' || (this.config.access.c2cMode === 'allowlist' && !!clicker && this.config.access.c2cAllow.includes(clicker));
+    if (!permitted) {
       this.logger.warn(`im-qqbot: approval button rejected (clicker not allowlisted): user=${clicker ?? '(missing)'} key=${record.sessionKey}`);
       return false;
     }

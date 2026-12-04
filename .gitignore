@@ -1,11 +1,8 @@
 node_modules/
 dist/
-docs/
+lib/**/*.d.ts
+lib/**/*.map
 .env
 .dsh-sessions/
 *.tsbuildinfo
 cordis.dev.yml
-
-# lib/ 构建产物入库（GitHub 安装开箱即用），但排除类型与 sourcemap
-lib/**/*.d.ts
-lib/**/*.map

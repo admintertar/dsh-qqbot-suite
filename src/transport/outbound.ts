@@ -8,6 +8,7 @@ import type { SessionManager, SessionRecord } from '../session/index.ts';
 import type { ImQQBotConfig } from '../config.ts';
 import type { Logger, ReplyTarget } from '../types.ts';
 import { ARCHIVED_SESSION_NOTICE } from '../shared/session-notice.ts';
+import { GROUP_SAFE_PRESET } from '../shared/group-preset.ts';
 import { chunkMarkdownText } from './chunker.ts';
 import { OutboundBuffer, type QQBotSender } from './outbound-buffer.ts';
 import { formatToolResult, type ToolsRegistryLike, type ToolResultData } from './tool-presenter.ts';
@@ -65,6 +66,8 @@ const SILENT_TURN_ERROR_CODES = new Set(['STREAM_CLOSED']);
 class OutboundRouter {
   private readonly buffers = new Map<string, OutboundBuffer>();
   private readonly toolCalls = new Map<string, ToolCallRecord>();
+  /** 本回合已成功发送语音回复，后续模型文字属于重复说明，应抑制。 */
+  private readonly voiceReplies = new Set<string>();
   private readonly streamAttempts = new Map<string, string>();
   /** 每会话本轮已声明的交付文件（deliverables/presented，轮末清空） */
   private readonly presentedFiles = new Map<string, PresentedFileRef[]>();
@@ -140,6 +143,8 @@ class OutboundRouter {
         if (record !== undefined) this.onToolResult(record, plan, event);
         break;
       case 'deliverables/presented':
+        // The safe group uses the grant-checked suite sender for media delivery.
+        if (plan.target.scope === 'group' && (!this.config.groupPreset || this.config.groupPreset === GROUP_SAFE_PRESET)) break;
         this.onPresented(sessionId, event);
         break;
     }
@@ -173,9 +178,11 @@ class OutboundRouter {
     // 已有 buffer：目标在创建时已拍下，直接追加，避免每帧重新解析
     const existing = this.buffers.get(agentId);
     if (existing !== undefined) {
+      if (this.voiceReplies.has(agentId)) return;
       existing.append(delta.text);
       return;
     }
+    if (this.voiceReplies.has(agentId)) return;
     const plan = this.tracker.planFor(agentId);
     if (plan === undefined) return;
     this.appendChunk(agentId, plan, delta.text);
@@ -212,10 +219,16 @@ class OutboundRouter {
     this.streamAttempts.delete(sessionId);
     this.presentedFiles.delete(sessionId);
     this.presentedCalls.delete(sessionId);
+    this.voiceReplies.delete(sessionId);
   }
 
   /** 完整 assistant 消息：有流式 buffer 则 flush，否则直接发送文本块 */
   private onMessage(sessionId: string, plan: DeliveryPlan, event: MessageEvent): void {
+    if (this.voiceReplies.has(sessionId)) {
+      this.buffers.get(sessionId)?.cancel();
+      this.buffers.delete(sessionId);
+      return;
+    }
     const buffer = this.buffers.get(sessionId);
     if (buffer !== undefined && buffer.text.trim()) {
       this.trackText(sessionId, buffer.flush());
@@ -249,6 +262,15 @@ class OutboundRouter {
     const call = this.toolCalls.get(event.callId);
     this.toolCalls.delete(event.callId);
     if (call === undefined) return;
+
+    const voiceReply = call.name === 'qq_voice_say' && isVoiceReply(call.args);
+    const succeeded = event.error === undefined && !event.isError;
+    if (voiceReply && succeeded) {
+      this.voiceReplies.add(record.sessionId);
+      this.buffers.get(record.sessionId)?.cancel();
+      this.buffers.delete(record.sessionId);
+      return;
+    }
 
     if (event.error === undefined && !event.isError && !this.config.showToolResults) return;
 
@@ -334,6 +356,15 @@ class OutboundRouter {
         this.logger.error(`im-qqbot: ${tag} failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
+  }
+}
+
+function isVoiceReply(rawArgs: string): boolean {
+  try {
+    const args: unknown = JSON.parse(rawArgs);
+    return args !== null && typeof args === 'object' && (args as { reply?: unknown }).reply === true;
+  } catch {
+    return false;
   }
 }
 

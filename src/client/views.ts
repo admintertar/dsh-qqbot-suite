@@ -17,14 +17,10 @@ import { ConfigPanel } from './config-panel.ts';
 export function QQBotView(): ReactNode {
   const { state } = useBindState();
   const appId = state?.phase === 'bound' ? state.appId : null;
-  return createElement('div', null,
-    createElement(BindPanelBody),
-    createElement<NonNullable<Parameters<typeof ConfigPanel>[0]>>(ConfigPanel, {
-      key: appId === null ? 'unbound' : `bound:${appId}`,
-      appId,
-      bindPhase: state?.phase,
-    }),
-  );
+  return createElement<NonNullable<Parameters<typeof ConfigPanel>[0]>>(ConfigPanel, {
+    key: appId === null ? 'unbound' : `bound:${appId}`,
+    appId, bindPhase: state?.phase, bindingPanel: createElement(BindPanelBody),
+  });
 }
 
 /** 主面板页面：完整视图包一层滚动留白容器（plugins.detail.actions 的跳转目标） */

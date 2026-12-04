@@ -429,6 +429,17 @@ export function updateProfileConfig(
         }
         for (const [key, value] of Object.entries(configPatch)) {
           if (key === 'appId' || key === 'appSecret') continue;
+          // Write only submitted service fields, preserving YAML key references and newer secrets on disk.
+          if ((key === 'voice' || key === 'drawing') && value && typeof value === 'object') {
+            const fields = Object.entries(value);
+            if (fields.length === 0) continue;
+            const existing = config.get(key, true);
+            if (existing !== undefined && (!isMap(existing) || existing.anchor)) throw new PatchFormatError(`${key} 不是可编辑的独立映射`);
+            const section = existing as YAMLMap | undefined ?? new YAMLMap();
+            for (const [field, entry] of fields) section.set(field, entry);
+            if (!existing) config.set(key, section);
+            continue;
+          }
           config.set(key, value);
         }
         if (!attached) appendEntry();

@@ -1,3 +1,6 @@
+import { GROUP_SAFE_PRESET, GROUP_TOOL_DENIED } from '../shared/group-preset.ts';
+import { isSuiteTool } from '../media/suite-tools.ts';
+import { setQQSessionTitle, type SessionNameSource } from './session-title.ts';
 import { installQQPrompt, type QQPromptHandle } from '../prompt/install.ts';
 /**
  * SessionManager — 管理 QQ peer → dsh Agent 的映射和生命周期
@@ -240,18 +243,10 @@ export class SessionManager {
     }
   }
 
-  /**
-   * 从 session 持久化 header 读 session 当初的 preset（started 锁定语义）。
-   * 读不到（服务缺失 / session 不存在 / 未记录 agentPreset）返回 undefined。
-   */
-  private async resolvePersistedPreset(sessionId: string): Promise<string | undefined> {
-    return (await this.host.sessionHeader(sessionId))?.agentPreset;
-  }
-
   // ── 模型相关（委托给 ModelResolver） ──
 
   getEffectiveModel(scope: ChatScope, peerId: string): ModelRoute | undefined {
-    return this.modelResolver.getEffectiveRoute(this.sessionKey(scope, peerId));
+    return this.modelResolver.getEffectiveRoute(this.sessionKey(scope, peerId), scope);
   }
 
   /**
@@ -263,7 +258,9 @@ export class SessionManager {
 
   /** 按 sessionKey 解析生效 preset */
   private getEffectivePresetByKey(key: string): string | undefined {
-    return this.modelResolver.getPreset(key) ?? this.config.preset;
+    return this.parseSessionKey(key)?.scope === 'group'
+      ? this.config.groupPreset?.trim() || GROUP_SAFE_PRESET
+      : this.modelResolver.getPreset(key) ?? this.config.preset;
   }
 
   /**
@@ -308,6 +305,8 @@ export class SessionManager {
   async setPresetOverride(scope: ChatScope, peerId: string, presetId: string): Promise<PresetSwitchOutcome> {
     const key = this.sessionKey(scope, peerId);
 
+    if (scope === 'group') return { ok: false, reason: 'failed', message: '请在桌面端设置群聊预设。' };
+
     // 1. 校验 preset 存在 + 可加载（broken 拒绝）
     const presets = this.getPresetsService();
     if (!presets) return { ok: false, reason: 'unavailable' };
@@ -335,6 +334,7 @@ export class SessionManager {
    * 清除 per-peer preset 覆盖，回到 config.preset / 默认（新会话生效）
    */
   async clearPresetOverride(scope: ChatScope, peerId: string): Promise<PresetSwitchOutcome> {
+    if (scope === 'group') return { ok: false, reason: 'failed', message: '请在桌面端设置群聊预设。' };
     const key = this.sessionKey(scope, peerId);
     this.modelResolver.clearPreset(key);
     this.logger.info(`preset pref cleared: key=${key} (next session applies)`);
@@ -377,8 +377,8 @@ export class SessionManager {
     }
 
     const childId = SessionId(mintSessionId());
-    const effectiveRoute = options.route ?? this.modelResolver.getEffectiveRoute(key);
-    const composed = await this.composePreset(this.getEffectivePresetByKey(key));
+    const effectiveRoute = options.route ?? this.modelResolver.getEffectiveRoute(key, record.scope);
+    const composed = await this.composePreset(this.getEffectivePresetByKey(key), record.scope);
     const created = await this.agents.create({
       sessionId: childId,
       seed,
@@ -394,7 +394,9 @@ export class SessionManager {
       ...(composed.setup ? { setup: composed.setup } : {}),
     });
 
+    await this.verifyNewHandle(record.scope, key, created);
     this.modelResolver.setSessionId(key, childId);
+    void this.host.attachSessionToWorkspace(childId, this.workspaceDir());
 
     const oldHandle = record.handle;
     const oldAgent = record.agent;
@@ -410,10 +412,12 @@ export class SessionManager {
     this.logger.info(`session rebuilt via fork: key=${key} preset=${composed.agentPreset ?? 'none'} sessionId=${childId}`);
   }
 
-  clearModelOverride(scope: ChatScope, peerId: string): void {
+  async clearModelOverride(scope: ChatScope, peerId: string): Promise<void> {
     const key = this.sessionKey(scope, peerId);
+    if (!this.modelResolver.hasOverride(key)) return;
     this.modelResolver.clearOverride(key);
-    this.modelResolver.clearSessionId(key);
+    const record = this.sessions.get(key);
+    if (record) await this.rebuildSession(record, {});
   }
 
   async listAvailableModels(): Promise<ModelEntry[]> {
@@ -518,12 +522,16 @@ export class SessionManager {
     }
   }
 
-  private async composePreset(presetId?: string): Promise<PresetComposition> {
+  private async composePreset(presetId: string | undefined, scope: ChatScope): Promise<PresetComposition> {
     const presets = this.getPresetsService();
-    if (!presets) return {};
+    if (!presets) {
+      if (scope === 'group') throw new Error('群聊预设服务不可用');
+      return {};
+    }
 
     try {
       const resolved = await presets.resolve(presetId);
+      if (scope === 'group' && (resolved.id !== presetId || resolved.broken !== undefined)) throw new Error('群聊预设不可用');
       const resolvedId = resolved.id;
       return {
         agentPreset: resolvedId,
@@ -532,11 +540,31 @@ export class SessionManager {
         },
       };
     } catch (err) {
+      if (scope === 'group') throw err;
       this.logger.warn(
         `im-qqbot: preset ${presetId ?? '(default)'} unavailable: ${err instanceof Error ? err.message : String(err)} — using host composition`,
       );
       return {};
     }
+  }
+
+  private verifyGroupAgent(key: string, agent: DshAgent): void {
+    const expected = this.getEffectivePresetByKey(key);
+    if (!expected || this.getPresetsService()?.composedPreset?.(agent.ctx) !== expected) {
+      throw new Error('群会话预设不匹配，请发送 /new 使用当前设置。');
+    }
+    if (expected !== GROUP_SAFE_PRESET) return;
+    // A host can disable an individual preset row. Verify both the live list and the installed guard.
+    const tools = agent.ctx.get('tools') as { definitions?(agent: DshAgent): object[]; checkGuards?(input: unknown): { reason?: string } | undefined } | undefined;
+    const visible = tools?.definitions?.(agent);
+    const denial = tools?.checkGuards?.({ name: 'qqbot_suite_policy_check', arguments: {}, agent });
+    if (!visible?.every(isSuiteTool) || denial?.reason !== GROUP_TOOL_DENIED) throw new Error('群聊安全工具策略未就绪，已暂停群聊处理。');
+  }
+
+  private async verifyNewHandle(scope: ChatScope, key: string, handle: DshAgentHandle): Promise<void> {
+    if (scope !== 'group') return;
+    try { this.verifyGroupAgent(key, handle.agent); }
+    catch (error) { await handle.dispose(); throw error; }
   }
 
   /** 获取或恢复或创建会话（get → resume → create）；同 key 并发合并为一次 */
@@ -545,6 +573,7 @@ export class SessionManager {
     peerId: string,
     senderId: string,
     replyTarget: ReplyTarget,
+    displayName?: SessionNameSource,
   ): Promise<SessionRecord> {
     const key = this.sessionKey(scope, peerId);
 
@@ -564,6 +593,7 @@ export class SessionManager {
     this.assertSessionNotArchived(existing?.sessionId ?? this.currentSessionId(key));
 
     if (existing) {
+      if (scope === 'group') this.verifyGroupAgent(key, existing.agent);
       existing.replyTarget = replyTarget;
       existing.lastActivity = Date.now();
       return existing;
@@ -578,7 +608,7 @@ export class SessionManager {
       return shared;
     }
 
-    const task = this.openSession(key, scope, peerId, senderId, replyTarget);
+    const task = this.openSession(key, scope, peerId, senderId, replyTarget, displayName);
     this.inflight.set(key, task);
     try {
       return await task;
@@ -594,8 +624,9 @@ export class SessionManager {
     peerId: string,
     senderId: string,
     replyTarget: ReplyTarget,
+    displayName?: SessionNameSource,
   ): Promise<SessionRecord> {
-    const route = this.modelResolver.getEffectiveRoute(key);
+    const route = this.modelResolver.getEffectiveRoute(key, scope);
     // prefs 命中 = 已知存量会话；miss 时取 0.5.x 派生 id 仅作存量探测候选，不用于新建
     const candidateIsLegacy = this.modelResolver.getSessionId(key) === undefined;
     let sessionId = SessionId(this.currentSessionId(key));
@@ -607,17 +638,25 @@ export class SessionManager {
 
     const live = this.agents.get(sessionId);
     if (live) {
+      if (scope === 'group') {
+        this.verifyGroupAgent(key, live);
+        agentPreset = this.getEffectivePresetByKey(key);
+      }
       agent = live;
       this.persistSessionId(key, sessionId);
       this.logger.info(`reusing live agent: key=${key}`);
     } else {
       // preset 只解析一次：resume/create 共用同一组合，避免重复 resolve/mount 目录。
       // 优先 session 当初的 preset（started 锁定语义），无则用当前 effective preset。
-      const presetId = (await this.resolvePersistedPreset(sessionId)) ?? this.getEffectivePresetByKey(key);
-      const composed = await this.composePreset(presetId);
+      const header = await this.host.sessionHeader(sessionId);
+      const persisted = header?.agentPreset;
+      const presetId = scope === 'group' ? this.getEffectivePresetByKey(key) : persisted ?? this.getEffectivePresetByKey(key);
+      const composed = await this.composePreset(presetId, scope);
       agentPreset = composed.agentPreset;
+      // Preserve the old transcript and its desktop preset. Bind QQ to a fresh session on a policy change.
+      if (scope === 'group' && header && persisted !== presetId) sessionId = SessionId(mintSessionId());
       try {
-        const resumeRoute = this.modelResolver.getResumeRoute(key);
+        const resumeRoute = this.modelResolver.getResumeRoute(key, scope);
         const resumed = await this.resumeWithOwnershipRetry({
           resumeSessionId: sessionId,
           ...(resumeRoute ? { agentOptions: resumeRoute } : {}),
@@ -625,6 +664,7 @@ export class SessionManager {
         });
         agent = resumed.agent;
         handle = resumed;
+        await this.verifyNewHandle(scope, key, resumed);
         // 0.5.x 迁移：候选命中老会话，沿用并落盘
         this.persistSessionId(key, sessionId);
         this.logger.info(`resumed session: key=${key} preset=${agentPreset ?? 'none'} route=${resumeRoute ? `${resumeRoute.provider}/${resumeRoute.model}` : 'session-own'}`);
@@ -632,7 +672,7 @@ export class SessionManager {
         // 写句柄被占用 = 会话正在被使用，任何情况下都不能拿同一个 id 重建
         if (classifySessionError(err) === 'session-busy') throw err;
         if (!(await this.mayCreateAfterResumeFailure(key, sessionId, err))) throw err;
-        sessionId = this.resolveCreateId(key, sessionId, candidateIsLegacy);
+        if (scope !== 'group' || !header || persisted === presetId) sessionId = this.resolveCreateId(key, sessionId, candidateIsLegacy);
         const created = await this.agents.create({
           sessionId,
           meta: {
@@ -644,6 +684,7 @@ export class SessionManager {
         });
         agent = created.agent;
         handle = created;
+        await this.verifyNewHandle(scope, key, created);
         this.persistSessionId(key, sessionId);
         this.logger.info(`created new session: key=${key} sessionId=${sessionId} preset=${agentPreset ?? 'none'}`);
       }
@@ -663,6 +704,7 @@ export class SessionManager {
     };
 
     this.attachPrompt(agent, scope);
+    if (displayName) await setQQSessionTitle(agent, displayName, this.logger);
     this.sessions.set(key, record);
 
     // 挂载到对应工作区（侧边栏可见性）；fail-soft、异步执行，不阻塞消息处理。
@@ -911,12 +953,13 @@ export class SessionManager {
       }
     }
     if (record.agent.status !== 'idle') return { ok: false, reason: 'busy' };
+    if (scope === 'group') this.verifyGroupAgent(key, record.agent);
 
     const compaction = (await this.host.serviceFor(record.agent, 'compaction')
       ?? this.host.globalService('compaction')) as CompactionServiceLike | undefined;
     if (!compaction) return { ok: false, reason: 'unavailable' };
 
-    const route = this.modelResolver.getEffectiveRoute(key);
+    const route = this.modelResolver.getEffectiveRoute(key, scope);
     const agentCtx = {
       session: record.agent.session,
       options: { provider: route?.provider, model: route?.model },

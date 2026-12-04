@@ -5,17 +5,17 @@ import { resolveAgentCwd, resolvePluginHome } from './dirs.ts';
 
 describe('plugin data root', () => {
   it('keeps the existing home when no separate data directory is requested', () => {
-    expect(resolvePluginHome(undefined, '/home/user')).toBe('/home/user/.dsh-qqbot');
-    expect(resolvePluginHome('', '/home/user')).toBe('/home/user/.dsh-qqbot');
+    expect(resolvePluginHome(undefined, resolve('test-home'))).toBe(resolve('test-home', '.dsh-qqbot'));
+    expect(resolvePluginHome('', resolve('test-home'))).toBe(resolve('test-home', '.dsh-qqbot'));
   });
 
   it('separates two instances without changing the process home', () => {
-    expect(resolvePluginHome('/test/profile-a/qqbot', '/home/user')).toBe('/test/profile-a/qqbot');
-    expect(resolvePluginHome('/test/profile-b/qqbot', '/home/user')).toBe('/test/profile-b/qqbot');
+    expect(resolvePluginHome(resolve('profile-a', 'qqbot'), resolve('test-home'))).toBe(resolve('profile-a', 'qqbot'));
+    expect(resolvePluginHome(resolve('profile-b', 'qqbot'), resolve('test-home'))).toBe(resolve('profile-b', 'qqbot'));
   });
 
   it('rejects a relative directory rather than storing preferences under the launch cwd', () => {
-    expect(() => resolvePluginHome('qqbot-data', '/home/user')).toThrow('absolute path');
+    expect(() => resolvePluginHome('qqbot-data', resolve('test-home'))).toThrow('absolute path');
   });
 });
 
@@ -25,8 +25,9 @@ describe('legacy Agent working directory', () => {
     expect(resolveAgentCwd('../other/project')).toBe(resolve(process.cwd(), '../other/project'));
   });
   it('preserves absolute paths', () => {
-    expect(resolveAgentCwd('/tmp/qq-workspace')).toBe('/tmp/qq-workspace');
-    expect(resolveAgentCwd(' /tmp/qq-workspace ')).toBe('/tmp/qq-workspace');
+    const absolute = resolve('qq-workspace');
+    expect(resolveAgentCwd(absolute)).toBe(absolute);
+    expect(resolveAgentCwd(` ${absolute} `)).toBe(absolute);
   });
   it('expands a leading ~ to the home directory and keeps ~user literal', () => {
     const home = homedir();

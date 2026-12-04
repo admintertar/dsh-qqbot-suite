@@ -143,6 +143,24 @@ describe('config rpc handler', () => {
     expect(result).toEqual({ ok: true, value: { ok: true, message: '配置已保存，插件将自动重载（进行中的机器人会话将重置）' } });
   });
 
+  it('config.set：私聊与群聊模型覆盖及群聊预设均写入 profile patch', async () => {
+    profileDirState.dir = mkdtempSync(join(tmpdir(), 'qq-scope-save-'));
+    const { call } = createHarness();
+    const fields = {
+      directProvider: 'provider-direct',
+      directModel: 'model-direct',
+      groupProvider: 'provider-group',
+      groupModel: 'model-group',
+      groupPreset: 'qqbot-suite-group-safe',
+    };
+    expect(await call(CONFIG_METHODS.configSet, fields)).toMatchObject({ ok: true });
+    const path = join(profileDirState.dir, 'cordis.patch.yml');
+    for (const [key, value] of Object.entries(fields)) expect(readFileSync(path, 'utf8')).toContain(`${key}: ${value}`);
+    const defaults = Object.fromEntries(Object.keys(fields).map(key => [key, '']));
+    expect(await call(CONFIG_METHODS.configSet, defaults)).toMatchObject({ ok: true });
+    for (const previous of Object.values(fields)) expect(readFileSync(path, 'utf8')).not.toContain(previous);
+  });
+
   it.each(['open', 'allowlist', 'disabled'])('saves command mode %s through the existing config method', async commandMode => {
     const onUpdateConfig = vi.fn(() => true);
     const { call } = createHarness({ onUpdateConfig });
@@ -223,8 +241,45 @@ describe('config rpc handler', () => {
 
   it('config.set：未知/类型错误字段被 Schema 拒绝', async () => {
     const { call } = createHarness();
-    expect(await call(CONFIG_METHODS.configSet, { maxQueue: 50 })).toMatchObject({ ok: false, error: { code: 'config/invalid' } });
+    expect(await call(CONFIG_METHODS.configSet, { unknownSetting: 50 })).toMatchObject({ ok: false, error: { code: 'config/invalid' } });
     expect(await call(CONFIG_METHODS.configSet, { requireMention: 'yes' })).toMatchObject({ ok: false, error: { code: 'config/invalid', message: expect.stringContaining('布尔') } });
+  });
+
+  it('clears only the previous service key when switching speech providers', async () => {
+    const write = vi.fn(() => true);
+    const { call } = createHarness({ currentConfig: () => ({ voice: { ttsProvider: 'openai', ttsApiKey: 'previous', asrApiKey: 'keep' } }), onUpdateConfig: write });
+    expect(await call(CONFIG_METHODS.configSet, { voice: { ttsProvider: 'fish-audio', ttsApiKey: '' } })).toMatchObject({ ok: true });
+    expect(write).toHaveBeenCalledWith({ voice: { ttsProvider: 'fish-audio', ttsApiKey: '' } });
+  });
+
+  it('redacts media credentials on read and preserves them when editing other settings', async () => {
+    const onUpdateConfig = vi.fn(() => true);
+    const { call } = createHarness({ onUpdateConfig, currentConfig: () => ({
+      voice: { ttsApiKey: 'saved-tts-secret', asrApiKey: 'saved-asr-secret' }, drawing: { apiKey: 'saved-draw-secret' },
+    }) });
+    const read = await call(CONFIG_METHODS.configGet);
+    expect(read).toMatchObject({ value: { config: { voice: { ttsApiKeyConfigured: true, asrApiKeyConfigured: true }, drawing: { apiKeyConfigured: true } } } });
+    expect(JSON.stringify(read)).not.toContain('-secret');
+    expect(await call(CONFIG_METHODS.configSet, { voice: { ttsModel: 'new-model' }, drawing: { size: '768x768' } })).toMatchObject({ ok: true });
+    expect(onUpdateConfig).toHaveBeenCalledWith({
+      voice: { ttsModel: 'new-model' }, drawing: { size: '768x768' },
+    });
+  });
+
+  it('keeps existing keys when password fields are submitted blank', async () => {
+    const onUpdateConfig = vi.fn(() => true);
+    const { call } = createHarness({ onUpdateConfig, currentConfig: () => ({
+      voice: { ttsApiKey: 'saved-tts-secret' }, drawing: { apiKey: 'saved-draw-secret' },
+    }) });
+    expect(await call(CONFIG_METHODS.configSet, { voice: { ttsApiKey: '' }, drawing: { apiKey: '' } })).toMatchObject({ ok: true });
+    expect(onUpdateConfig).toHaveBeenCalledWith({ voice: {}, drawing: {} });
+  });
+
+  it('loads the five tabs before binding when the bundle supplies an env placeholder', async () => {
+    const { call } = createHarness({ currentConfig: () => ({ appId: '__FROM_ENV__' }), boundAppId: () => null });
+    const result = await call(CONFIG_METHODS.configGet);
+    expect(result).toMatchObject({ ok: true, value: { config: { accessRevision: expect.any(String) } } });
+    expect(result).not.toHaveProperty('value.config.appId');
   });
 
   it('config.set：messageHandlingMode 合法值通过，非法值拒绝', async () => {

@@ -20,6 +20,7 @@ import {
   type RefObject,
 } from 'react';
 import { Input } from '@deepseek-ai/dsh-client-ui-primitives';
+import { SettingRow } from './setting-row.ts';
 import { comboboxRows, moveHighlight, type ComboboxOption } from './combobox-logic.ts';
 
 /** 点击面板外部关闭（与宿主浮层一致的指针语义；不依赖宿主内部 hook 的版本） */
@@ -152,8 +153,7 @@ export function ComboboxField({
     }
   }, [active, moved, open, rows, select]);
 
-  return createElement('div', { className: 'imqb-cfg-field' },
-    createElement('label', { className: 'imqb-cfg-label', htmlFor: id }, label),
+  return createElement(SettingRow, { label, help, htmlFor: id },
     createElement('div', { className: 'imqb-combo', ref: rootRef },
       createElement(Input, {
         id,
@@ -222,6 +222,5 @@ export function ComboboxField({
         )
         : null,
     ),
-    help === undefined ? null : createElement('p', { className: 'imqb-cfg-hint' }, help),
   );
 }

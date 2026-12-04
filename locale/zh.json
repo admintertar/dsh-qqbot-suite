@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "QQ 机器人 (dsh-qqbot)",
-    "description": "在 QQ 私聊和群聊里直接对话 DeepSeek Harness。"
+    "title": "QQ Bot Suite",
+    "description": "在一个页面管理 QQ 接入、私聊、群聊、语音与绘画设置。"
   }
 }

@@ -1,6 +1,6 @@
 {
-  "name": "@tencent-connect/dsh-qqbot",
-  "version": "0.5.5",
+  "name": "dsh-qqbot-suite",
+  "version": "0.1.0",
   "icon": "./assets/icons/qq_logo.svg",
   "description": "在 QQ 私聊和群聊里直接对话 DeepSeek Harness。 Chat with DeepSeek Harness in QQ private and group chats.",
   "type": "module",
@@ -49,8 +49,13 @@
   },
   "homepage": "https://github.com/tencent-connect/dsh-qqbot#readme",
   "bugs": {
-    "url": "https://github.com/tencent-connect/dsh-qqbot/issues"
+    "url": "https://github.com/admintertar/dsh-qqbot-suite/issues"
   },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/admintertar/dsh-qqbot-suite.git"
+  },
+  "homepage": "https://github.com/admintertar/dsh-qqbot-suite#readme",
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -69,8 +74,11 @@
   "dependencies": {
     "@tencent-connect/qqbot-connector": "1.2.0",
     "@tencent-connect/qqbot-nodejs": "^1.0.5",
+    "https-proxy-agent": "^7.0.6",
     "js-yaml": "^4.1.0",
     "qrcode": "^1.5.4",
+    "undici": "^6.29.1",
+    "ws": "^8.21.3",
     "yaml": "2.8.1"
   },
   "peerDependencies": {
@@ -115,6 +123,7 @@
     "@types/node": "^26.2.0",
     "@types/qrcode": "^1.5.5",
     "@types/react": "~18.3.1",
+    "@types/ws": "^8.18.1",
     "react": "^18.2.0",
     "tsdown": "^0.22.2",
     "typescript": "^5.5.0",

@@ -1,3 +1,4 @@
+import { suiteTool } from './suite-tools.ts';
 /**
  * 内置 qqbot_send_file 工具 — 将本地文件发送给 QQ 用户或群。
  *
@@ -169,6 +170,6 @@ export function registerSendFileTool(
     },
   };
 
-  tools.register(definition);
+  tools.register(suiteTool(definition));
   logger.info('im-qqbot: qqbot_send_file 工具已注册');
 }

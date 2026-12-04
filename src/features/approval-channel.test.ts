@@ -33,7 +33,7 @@ const sessionKey = (scope: ChatScope, peerId: string): string => `qqbot:app:${sc
 
 /** 默认开放模式（不校验）；allowlist 模式用 makeConfig('allowlist', [...]) */
 function makeConfig(c2cMode: 'open' | 'allowlist' | 'disabled' = 'open', c2cAllow: string[] = []): ApprovalChannelConfigLike {
-  return { access: { c2cMode, c2cAllow } };
+  return { access: { c2cMode, c2cAllow }, gate: { files: { adminOpenids: ['owner-1'] } } };
 }
 
 function makeRecord(key: string, scope: ChatScope = 'c2c'): ApprovalSessionRecordLike {
@@ -243,14 +243,14 @@ describe('ApprovalChannel.install', () => {
     expect(options).toEqual({ global: true, prepend: true });
   });
 
-  it('allowlist 模式：非授权成员点击群审批按钮无效，授权成员放行（#83）', async () => {
+  it('群聊只接受群管理员审批，私聊白名单不能授权群审批', async () => {
     const sent: SentMessage[] = [];
     const ch = new ApprovalChannel(
       createManager({
         findBySessionId: (id) => (id === 'sess-qq' ? makeRecord(sessionKey('group', 'group-1'), 'group') : undefined),
       }),
       createSender(sent),
-      makeConfig('allowlist', ['owner-1']),
+      makeConfig('allowlist', ['stranger-9']),
       createLogger(),
     );
     const { handler } = installAndCapture(ch, sent);

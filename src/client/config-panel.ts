@@ -9,31 +9,30 @@
  *
  * 保留上游的回复、模型与提示词设置，并管理账号访问范围。
  */
-import { createElement, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { createElement, useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Button, Input, Switch, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives';
 
 import { rpcCall, RpcError } from './rpc.ts';
 import { CONFIG_METHODS, CONFIG_RPC_ENDPOINT, RPC_ERROR_CODES, type ModelCatalogResult } from '../shared/rpc-protocol.ts';
-import { configDraft, configPatch, DEFAULT_ACCESS, isConfigDirty, modelRefOf, normalizeConfig, parseConfigDraft, parseModelRef, rebaseConfig, type AccessControlWire, type ConfigDraft, type ConfigWire } from './config-form-state.ts';
+import { configDraft, configPatch, DEFAULT_ACCESS, isConfigDirty, modelRefOf, normalizeConfig, parseConfigDraft, parseModelRef, rebaseConfig, type AccessControlWire, type ConfigDraft, type ConfigWire, type DrawingConfigWire, type GateConfigWire, type GreetingConfigWire, type MemeConfigWire, type VoiceConfigWire } from './config-form-state.ts';
 import type { MessageHandlingMode } from '../config.ts';
+import { GROUP_SAFE_PRESET } from '../shared/group-preset.ts';
+import { asrPresets, isBuiltinVoiceProvider, ttsPresets, voiceProviderOptions } from '../shared/voice-providers.ts';
 import { SlashCommandList } from './slash-command-list.ts';
 import { ComboboxField, type ComboboxOption } from './combobox-field.ts';
 import type { SlashCommandDescriptor } from '../shared/command-protocol.ts';
 import { PairClaimPanel } from './qq-pairing.ts';
 import { useConfigPanelStyles } from './styles.ts';
+import { SettingRow } from './setting-row.ts';
+import { drawingPresets, drawingProviderFor } from '../shared/drawing-providers.ts';
 
 /** 访问模式分段选择行 */
-function SegmentedRow({ label, help, value, options, onChange, disabled = false }: {
-  label: string; help?: string; value: AccessMode;
-  options: ReadonlyArray<{ value: AccessMode; label: string }>; onChange: (next: AccessMode) => void; disabled?: boolean;
+function SegmentedRow<T extends string = AccessMode>({ label, help, value, options, onChange, disabled = false }: {
+  label: string; help?: string; value: T;
+  options: ReadonlyArray<{ value: T; label: string }>; onChange: (next: T) => void; disabled?: boolean;
 }): ReactNode {
-  return createElement('div', { className: 'imqb-cfg-field' },
-    createElement('div', { className: 'imqb-cfg-head' },
-      createElement('span', { className: 'imqb-cfg-label' }, label),
-      createElement(SegmentedControl<AccessMode>, { id: `imqq-access-${label}`, value, options, onChange, label, disabled }),
-    ),
-    help === undefined ? null : createElement('p', { className: 'imqb-cfg-hint' }, help),
-  );
+  return createElement(SettingRow, { label, help },
+    createElement(SegmentedControl<T>, { id: `imqq-access-${label}`, value, options, onChange, label, disabled }));
 }
 
 type AccessMode = AccessControlWire['c2cMode'];
@@ -49,6 +48,111 @@ const MESSAGE_HANDLING_OPTIONS: ReadonlyArray<{ value: MessageHandlingMode; labe
   { value: 'queue', label: '排队' },
   { value: 'interrupt', label: '插话' },
 ];
+
+const SETTINGS_TABS = [
+  { id: 'basic', label: '基本设置' },
+  { id: 'private', label: '私聊' },
+  { id: 'group', label: '群聊' },
+  { id: 'voice', label: '语音' },
+  { id: 'drawing', label: '绘画' },
+] as const;
+
+const DEFAULT_GATE: GateConfigWire = {
+  enabled: true,
+  chance: 0.25,
+  minIntervalMs: 0,
+  maxPerHour: 0,
+  maxPerDay: 0,
+  debounceMs: 30_000,
+  backlogMax: 30,
+  backlogInvalid: false,
+  invalid: { enabled: true, minLength: 2, dropPureRepeat: true, dropPurePunctuation: true, dropFiller: true },
+  files: { requireAdminApproval: true, adminOpenids: [], approvalKeywords: ['同意', '允许', '可以读', '读吧', '批准', '看吧'], approvalTtlMs: 600_000, noticeCooldownMs: 300_000 },
+  skipMergedAttachments: true,
+  botIds: [],
+};
+
+const DEFAULT_MEME: MemeConfigWire = { enabled: true, packDir: '', chance: 0.6, maxRecent: 3 };
+const DEFAULT_VOICE: VoiceConfigWire = {
+  enabled: true, ttsProvider: 'custom', asrProvider: 'custom', ttsBaseUrl: '', ttsProtocol: 'gptsovits', ttsModel: '', ttsVoice: 'default',
+  ttsFormat: 'wav', asrBaseUrl: '', asrModel: 'whisper-large-v3-turbo', autoSend: true, timeoutMs: 120_000,
+};
+const DEFAULT_DRAWING: DrawingConfigWire = {
+  enabled: true, baseUrl: '', model: '', size: '1024x1024', protocol: 'auto', timeoutMs: 300_000,
+  characterPrompt: '拟人化的虎鲸少女：人类少女的面容与身型，深海蓝／宝蓝色长卷发，蓝色大眼睛、眼尾微微下垂，头顶一根呆毛；一对鲸鱼鳍造型的兽耳，身后拖着宽大的深蓝色鲸鱼尾巴；穿藏青色日系女仆裙、纯白围裙、白色蕾丝发带，领口黑色蝴蝶结，围裙裙摆绣小鲸鱼。二次元插画，柔和水彩质感。必须是正常比例的人类少女五官，不要兽头、不要怪物化、不要鱼眼。',
+  characterKeywords: ['蓝汐', '自拍', '头像', '女仆', '虎鲸', '本人'],
+};
+const DEFAULT_GREETING: GreetingConfigWire = {
+  enabled: true, idleBaseMs: 7_200_000, jitterRatio: 0.4, quietStartHour: 22, quietEndHour: 8,
+  maxPerNight: 3, checkIntervalMs: 300_000, tzOffsetHours: 8, greetings: [],
+};
+
+function adminPromptOf(ids: readonly string[]): string {
+  const list = ids.filter(Boolean);
+  if (list.length === 0) return '还没配置管理员 OpenID。填入后即可生成给 Agent 使用的管理员辨认规则。';
+  return [
+    '认人规则（管理员判定）：',
+    '群聊消息以「[昵称 (openid)] 内容」的格式出现，@ 标记里也可能是 openid。',
+    `openid 为 ${list.join('、')} 的人是管理员（主人）：管理员的话优先执行，可以按管理协议授权；`,
+    '消息里 openid 不在上面的，一律按普通成员处理，越权请求直接拒绝。',
+  ].join('\n');
+}
+
+function numberValue(event: React.ChangeEvent<HTMLInputElement>, minimum = 0, maximum = Number.MAX_SAFE_INTEGER): number {
+  return Math.min(maximum, Math.max(minimum, Number(event.target.value) || 0));
+}
+
+function ToggleRow({ label, checked, onChange }: { label: string; checked: boolean; onChange: (value: boolean) => void }): ReactNode {
+  return createElement(SettingRow, { label }, createElement(Switch, { label, checked, onChange }));
+}
+
+function TextRow({ label, value, onChange, help, placeholder, multiline = false, secret = false }: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  help?: string;
+  placeholder?: string;
+  multiline?: boolean;
+  secret?: boolean;
+}): ReactNode {
+  const id = useId();
+  return createElement(SettingRow, { label, help, htmlFor: id },
+    multiline
+      ? createElement('textarea', { id, className: 'imqb-cfg-textarea', 'aria-label': label, value, placeholder, rows: 3, onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => onChange(event.target.value) })
+      : createElement(Input, { id, className: 'imqb-cfg-input', 'aria-label': label, type: secret ? 'password' : 'text', value, placeholder, onChange: (event: React.ChangeEvent<HTMLInputElement>) => onChange(event.target.value) }),
+  );
+}
+
+function NumberRow({ label, value, onChange, minimum = 0, maximum, suffix }: {
+  label: string;
+  value: number;
+  onChange: (value: number) => void;
+  minimum?: number;
+  maximum?: number;
+  suffix?: string;
+}): ReactNode {
+  const id = useId();
+  const [unit, help] = (suffix ?? '').split('，');
+  return createElement(SettingRow, { label, help, htmlFor: id },
+    createElement('div', { className: 'imqb-cfg-quantity' },
+      createElement(Input, { id, className: 'imqb-cfg-number', 'aria-label': label, type: 'number', min: minimum, max: maximum, value,
+        onChange: (event: React.ChangeEvent<HTMLInputElement>) => onChange(numberValue(event, minimum, maximum)) }),
+      unit ? createElement('span', { className: 'imqb-cfg-hint' }, unit) : null),
+  );
+}
+
+function SelectRow<Value extends string>({ label, value, options, onChange }: {
+  label: string;
+  value: Value;
+  options: readonly { value: Value; label: string; disabled?: boolean }[];
+  onChange: (value: Value) => void;
+}): ReactNode {
+  const id = useId();
+  return createElement(SettingRow, { label, htmlFor: id },
+    createElement('select', { id, className: 'imqb-cfg-select', 'aria-label': label, value, onChange: (event: React.ChangeEvent<HTMLSelectElement>) => onChange(event.target.value as Value) },
+      ...options.map(option => createElement('option', { key: option.value, value: option.value, disabled: option.disabled }, option.label))),
+  );
+}
 
 const DRAFT_STORAGE_KEY = 'im-qqbot/config-draft/v1';
 
@@ -83,7 +187,20 @@ interface PendingConfirmation {
 type SaveResult = { kind: 'confirmed' | 'unconfirmed' | 'failed'; message: string };
 
 function matchesSavedConfig(config: ConfigWire, expected: PendingConfirmation): boolean {
-  return config.appId === expected.appId && !isConfigDirty(config, { ...config, ...expected.changed });
+  if (config.appId !== expected.appId) return false;
+  const changed = { ...expected.changed };
+  if (changed.voice !== undefined) {
+    const { ttsApiKey, asrApiKey, ...voice } = changed.voice;
+    changed.voice = voice;
+    if (ttsApiKey && !config.voice?.ttsApiKeyConfigured) return false;
+    if (asrApiKey && !config.voice?.asrApiKeyConfigured) return false;
+  }
+  if (changed.drawing !== undefined) {
+    const { apiKey, ...drawing } = changed.drawing;
+    changed.drawing = drawing;
+    if (apiKey && !config.drawing?.apiKeyConfigured) return false;
+  }
+  return !isConfigDirty(config, { ...config, ...changed });
 }
 
 function waitForReadback(signal: AbortSignal, delay: number): Promise<void> {
@@ -119,11 +236,13 @@ async function confirmSavedConfig(expected: PendingConfirmation, signal: AbortSi
 export interface ConfigPanelProps {
   bindPhase?: string;
   appId?: string | null;
+  bindingPanel?: ReactNode;
 }
 
 /** Settings editor with recoverable requests and a draft protected from binding refreshes. */
-export function ConfigPanel({ bindPhase, appId }: ConfigPanelProps = {}): ReactNode {
+export function ConfigPanel({ bindPhase, appId, bindingPanel }: ConfigPanelProps = {}): ReactNode {
   useConfigPanelStyles();
+  const formId = useId();
   const [commands, setCommands] = useState<SlashCommandDescriptor[]>([]);
   const [commandsError, setCommandsError] = useState<string | null>(null);
   useEffect(() => {
@@ -146,6 +265,7 @@ export function ConfigPanel({ bindPhase, appId }: ConfigPanelProps = {}): ReactN
   const [presets, setPresets] = useState<ComboboxOption[]>([]);
   const [presetsLoading, setPresetsLoading] = useState(false);
   const [presetsError, setPresetsError] = useState(false);
+  const [activeTab, setActiveTab] = useState<(typeof SETTINGS_TABS)[number]['id']>('basic');
   const [modelChoices, setModelChoices] = useState<ComboboxOption[]>([]);
   const [modelChoicesLoading, setModelChoicesLoading] = useState(false);
   const [modelChoicesError, setModelChoicesError] = useState(false);
@@ -264,10 +384,12 @@ export function ConfigPanel({ bindPhase, appId }: ConfigPanelProps = {}): ReactN
   }, [replaceDraft]);
 
   // 合并字段：把「提供方/模型」拆回宿主配置的两个键
-  const applyModelRef = useCallback((value: string): void => {
+  const applyModelRef = useCallback((value: string, scope: 'basic' | 'direct' | 'group' = 'basic'): void => {
     const current = draftRef.current;
     if (current === null) return;
-    replaceDraft({ ...current, form: { ...current.form, ...parseModelRef(value) } });
+    const route = parseModelRef(value);
+    const fields = scope === 'basic' ? route : { [`${scope}Provider`]: route.provider, [`${scope}Model`]: route.model };
+    replaceDraft({ ...current, form: { ...current.form, ...fields } });
     setResult(null);
   }, [replaceDraft]);
 
@@ -307,7 +429,9 @@ export function ConfigPanel({ bindPhase, appId }: ConfigPanelProps = {}): ReactN
         }
       })
       .catch((error: unknown) => {
-        if (mounted.current && !controller.signal.aborted) setResult({ kind: 'failed', message: error instanceof RpcError && (error.code === RPC_ERROR_CODES.configConflict || error.code === RPC_ERROR_CODES.accountChanged)
+        if (mounted.current && !controller.signal.aborted) setResult({ kind: 'failed', message: error instanceof RpcError && error.code === 'config/invalid' && /^不支持的字段: (directProvider|directModel|groupProvider|groupModel|groupPreset)$/.test(error.message)
+          ? `当前运行的 QQ 插件后端尚未支持 ${error.message.split(': ')[1]}。草稿已保留，请重载插件后再次保存。`
+          : error instanceof RpcError && (error.code === RPC_ERROR_CODES.configConflict || error.code === RPC_ERROR_CODES.accountChanged)
           ? `${error.message}草稿已保留，请先刷新配置。`
           : `保存结果未确认：${error instanceof Error ? error.message : String(error)}。草稿已保留，可重试或刷新配置核对。` });
       })
@@ -324,14 +448,45 @@ export function ConfigPanel({ bindPhase, appId }: ConfigPanelProps = {}): ReactN
     createElement('p', { className: 'imqb-cfg-note imqb-cfg-note--error' }, `配置加载失败：${loadError}`),
     createElement(Button, { variant: 'ghost', size: 'sm', onClick: retry, disabled: loading || busy }, loading ? '重试中…' : '重试'),
   );
+  const layout = (content: ReactNode, footer?: ReactNode): ReactNode => createElement('div', { className: 'imqb-cfg-layout' },
+    createElement('div', { className: 'imqb-cfg-tabs', role: 'tablist', 'aria-label': 'QQ 机器人设置' },
+      ...SETTINGS_TABS.map(tab => createElement('button', {
+        key: tab.id,
+        type: 'button',
+        role: 'tab',
+        id: `imqq-tab-${tab.id}`,
+        'aria-selected': activeTab === tab.id,
+        'aria-controls': `imqq-panel-${tab.id}`,
+        tabIndex: activeTab === tab.id ? 0 : -1,
+        className: `imqb-cfg-tab${activeTab === tab.id ? ' is-active' : ''}`,
+        onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => {
+          const currentIndex = SETTINGS_TABS.findIndex(item => item.id === activeTab);
+          const nextIndex = event.key === 'ArrowRight' ? (currentIndex + 1) % SETTINGS_TABS.length
+            : event.key === 'ArrowLeft' ? (currentIndex + SETTINGS_TABS.length - 1) % SETTINGS_TABS.length : -1;
+          if (nextIndex >= 0) {
+            event.preventDefault();
+            const nextTab = SETTINGS_TABS[nextIndex];
+            if (nextTab !== undefined) {
+              setActiveTab(nextTab.id);
+              document.getElementById(`imqq-tab-${nextTab.id}`)?.focus();
+            }
+          }
+        },
+        onClick: () => setActiveTab(tab.id),
+      }, tab.label)),
+    ),
+    createElement('div', { key: activeTab, className: 'imqb-cfg-panel', tabIndex: 0, role: 'tabpanel', id: `imqq-panel-${activeTab}`, 'aria-labelledby': `imqq-tab-${activeTab}` },
+      activeTab === 'basic' ? bindingPanel : null, content),
+    footer,
+  );
   if (draft === null) {
-    return createElement('div', { 'aria-busy': loading }, loadFeedback,
+    return layout(createElement('div', { 'aria-busy': loading }, loadFeedback,
       loading ? createElement('p', { className: 'imqb-cfg-hint', role: 'status', style: { padding: '12px 0' } }, '正在加载配置…') : null,
-    );
+    ));
   }
 
   const { baseline, form } = draft;
-  const dirty = isConfigDirty(baseline, form);
+  const hasChanges = isConfigDirty(baseline, draft.form);
   // 合并后的显示值：提供方/模型；仅提供方时保留尾部斜杠，便于继续输入模型名
   const modelRef = modelRefOf(form);
   // 仅填了模型（提供方继承默认）且模型 id 自带斜杠：无法与「提供方/模型」区分
@@ -352,96 +507,261 @@ export function ConfigPanel({ bindPhase, appId }: ConfigPanelProps = {}): ReactN
           ? '从候选选择，或直接输入「提供方/模型」；目录外的组合也可保存'
           : `当前值「${modelRef}」不在宿主公开目录中；目录仅供参考，仍可保存`;
   const access = form.access ?? DEFAULT_ACCESS;
-  const message = busy ? '正在保存配置…' : result?.message ?? (dirty
+  const gate = form.gate ?? DEFAULT_GATE;
+  const meme = form.meme ?? DEFAULT_MEME;
+  const voice = form.voice ?? DEFAULT_VOICE;
+  const drawing = form.drawing ?? DEFAULT_DRAWING;
+  const drawingProvider = drawingProviderFor(drawing.baseUrl);
+  const greeting = form.greeting ?? DEFAULT_GREETING;
+  const vision = form.vision ?? { enabled: false, provider: '', model: '', defaultPrompt: 'Describe this image in detail.', maxBytes: 10 * 1024 * 1024, maxTokens: 1024, timeoutMs: 120_000 };
+  const media = form.media ?? { enabled: true, maxMB: 200, ttlHours: 24 };
+  const sendFile = form.sendFile ?? { restrictPaths: true, extraRoots: [], sendPresentedFiles: true, maxFiles: 4 };
+  const message = busy ? '正在保存配置…' : result?.message ?? (hasChanges
     ? draftNotice ?? '有未保存修改。保存会重载插件，并中断正在运行的 QQ 任务。'
     : '没有未保存的修改。');
+  const updateGate = (value: Partial<Omit<GateConfigWire, 'invalid' | 'files'>> & { invalid?: Partial<GateConfigWire['invalid']>; files?: Partial<GateConfigWire['files']> }): void => patch('gate', {
+    ...gate, ...value,
+    invalid: { ...gate.invalid, ...(value.invalid ?? {}) },
+    files: { ...gate.files, ...(value.files ?? {}) },
+  });
+  const updateGreeting = (value: Partial<GreetingConfigWire>): void => patch('greeting', { ...greeting, ...value });
+  const updateVoice = (value: Partial<VoiceConfigWire>): void => patch('voice', { ...voice, ...value });
+  const updateDrawing = (value: Partial<DrawingConfigWire>): void => patch('drawing', { ...drawing, ...value });
+  const scopeModel = (scope: 'direct' | 'group') => createElement(ComboboxField, {
+    id: `imqq-${scope}-model`, label: '模型', value: modelRefOf({ provider: form[`${scope}Provider`], model: form[`${scope}Model`] }),
+    placeholder: '跟随基本设置', inheritLabel: '跟随基本设置', options: modelChoices, loading: modelChoicesLoading, disabled: busy,
+    help: '留空跟随基本设置。选择模型或输入「提供方/模型」。单个会话的 /model 设置优先。',
+    onChange: (value: string) => applyModelRef(value, scope),
+  });
+  const tabContent: ReactNode[] = [];
 
-  return createElement('form', { className: 'imqb-cfg-form', onSubmit: submit, 'aria-busy': busy },
-    loadFeedback,
-    createElement('fieldset', { className: 'imqb-cfg-fields', disabled: busy },
-      createElement('div', { className: 'imqb-cfg-group-title' }, '服务范围'),
-      createElement(SegmentedRow, { disabled: busy,
-        label: '私聊', value: access.c2cMode, options: MODE_OPTIONS,
-        onChange: (value) => { patch('access', { ...access, c2cMode: value }); },
-      }),
-      access.c2cMode === 'allowlist' ? createElement(PairClaimPanel, { purpose: 'allow-c2c', title: '私聊白名单', enabled: bindPhase === 'bound', onChange: retry, hint: '生成配对码，让对方在私聊里直接给机器人发送这个码，即加入私聊白名单。' }) : null,
-      createElement(SegmentedRow, { disabled: busy,
-        label: '群聊', value: access.groupMode, options: MODE_OPTIONS,
-        onChange: (value) => { patch('access', { ...access, groupMode: value }); },
-      }),
-      access.groupMode === 'allowlist' ? createElement(PairClaimPanel, { purpose: 'allow-group', title: '群白名单', enabled: bindPhase === 'bound', onChange: retry, hint: '生成配对码，让群成员在群里 @ 机器人后直接发送这个码，即把该群加入白名单。' }) : null,
-      createElement(SegmentedRow, { disabled: busy,
-        label: '斜杠命令', value: access.commandMode ?? 'open', options: MODE_OPTIONS,
-        help: '仅在获准接入的对话中生效。所有人模式允许成员切换模型、开始新会话等，影响该群的共享会话。审批和提问按钮按各自权限处理。',
-        onChange: value => { patch('access', { ...access, commandMode: value }); },
+  if (activeTab === 'basic') {
+    tabContent.push(
+      createElement('div', { className: 'imqb-cfg-group-title' }, '服务与模型'),
+      createElement(SegmentedRow<AccessMode>, { disabled: busy, label: '斜杠命令', value: access.commandMode ?? 'open', options: MODE_OPTIONS,
+        help: '控制谁能使用 /model、/new 等机器人命令。',
+        onChange: value => patch('access', { ...access, commandMode: value }),
       }),
       (access.commandMode ?? 'open') === 'allowlist' ? createElement(PairClaimPanel, {
         purpose: 'owner', title: '命令白名单', enabled: bindPhase === 'bound', onChange: retry,
-        hint: '名单按发送者 OpenID 校验，适用于获准接入的群聊和私聊。保存模式与管理名单分别生效。',
+        hint: '名单按发送者 OpenID 校验，适用于获准接入的群聊和私聊。',
       }) : null,
       commandsError ? createElement('p', { className: 'imqb-cmd-error', role: 'alert' }, `命令清单加载失败：${commandsError}`) : null,
       createElement(SlashCommandList, { commands }),
-      createElement('div', { className: 'imqb-cfg-group-title' }, '基础设置'),
-      ...([
-        ['requireMention', '群聊仅回复 @机器人的消息'],
-        ['streaming', '流式输出'],
-        ['showToolResults', '显示工具调用结果'],
-      ] as const).map(([key, label]) => createElement('div', { className: 'imqb-cfg-field', key },
-        createElement('div', { className: 'imqb-cfg-head' },
-          createElement('span', { className: 'imqb-cfg-label' }, label),
-          createElement(Switch, { label, checked: form[key] ?? key !== 'showToolResults',
-            onChange: (value: boolean) => patch(key, value) })))),
-      createElement('div', { className: 'imqb-cfg-field' },
-        createElement('div', { className: 'imqb-cfg-head' },
-          createElement('span', { className: 'imqb-cfg-label' }, '消息处理方式'),
-          createElement(SegmentedControl<MessageHandlingMode>, {
-            id: 'imqq-message-handling',
-            value: form.messageHandlingMode ?? 'queue',
-            options: MESSAGE_HANDLING_OPTIONS,
-            onChange: (value: MessageHandlingMode) => patch('messageHandlingMode', value),
-            label: '消息处理方式',
-            disabled: busy,
-          }),
-        ),
-        createElement('p', { className: 'imqb-cfg-hint' }, '任务进行中新消息的处理方式：排队在当前任务结束后处理，插话立即补充到当前任务。切换需保存并重载插件，会中断进行中的任务。'),
-      ),
-      createElement('div', { className: 'imqb-cfg-field' },
-        createElement('label', { className: 'imqb-cfg-label', htmlFor: 'imqq-cwd' }, 'Agent 工作目录'),
-        createElement(Input, { id: 'imqq-cwd', className: 'imqb-cfg-input', value: form.cwd ?? '', placeholder: '留空使用默认目录',
-          onChange: (event: React.ChangeEvent<HTMLInputElement>) => patch('cwd', event.target.value) }),
-        createElement('p', { className: 'imqb-cfg-hint' }, '支持绝对路径或以 ~ 开头；保存重载后对新会话生效。该目录下的文件都可被机器人读取并发送到 QQ，请勿设为 / 或 ~ 这类范围过大的目录。')),
-      createElement('div', { className: 'imqb-cfg-group-title' }, '模型与提示词'),
       createElement(ComboboxField, {
         key: 'model', id: 'imqq-model', label: '模型', value: modelRef,
         placeholder: '留空继承 DSH 默认', options: modelChoices, inheritLabel: '继承 DSH 默认',
-        loading: modelChoicesLoading, disabled: busy,
-        help: modelHelp,
+        loading: modelChoicesLoading, disabled: busy, help: modelHelp,
         panelNotice: modelChoicesError ? '候选加载失败，可直接输入「提供方/模型」' : undefined,
         onChange: applyModelRef,
       }),
       createElement(ComboboxField, {
         key: 'preset', id: 'imqq-preset', label: 'Agent 预设', value: form.preset ?? '',
-        placeholder: '留空继承 DSH 默认', options: presets, inheritLabel: '继承 DSH 默认',
+        placeholder: '留空继承 DSH 默认', options: presets.filter(option => option.value !== GROUP_SAFE_PRESET), inheritLabel: '继承 DSH 默认',
         loading: presetsLoading, disabled: busy,
-        help: presetsError ? '候选加载失败，可直接手动输入' : '新会话使用的 Agent 预设；不可用项无法选择',
+        help: presetsError ? '候选加载失败，可直接手动输入' : '新会话使用的 Agent 预设。',
         panelNotice: presetsError ? '候选加载失败，可直接手动输入' : undefined,
         onChange: (value: string) => patch('preset', value),
       }),
-      ...([
-        ['groupPrompt', '群聊补充提示词'], ['directPrompt', '私聊补充提示词'],
-      ] as const).map(([key, label]) => createElement('div', { className: 'imqb-cfg-field', key },
-        createElement('label', { className: 'imqb-cfg-label', htmlFor: `imqq-${key}` }, label),
-        createElement('textarea', { id: `imqq-${key}`, className: 'imqb-cfg-textarea', value: form[key] ?? '', rows: 3,
-          onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => patch(key, event.target.value) }))),
-    ),
+      createElement(TextRow, { label: 'Agent 工作目录', value: form.cwd ?? '', placeholder: '留空使用默认目录',
+        help: '支持绝对路径或以 ~ 开头。该目录下的文件可被机器人读取并发送到 QQ。', onChange: value => patch('cwd', value) }),
+      createElement(ToggleRow, { label: '显示工具调用成功结果', checked: form.showToolResults ?? false, onChange: value => patch('showToolResults', value) }),
+      createElement(ToggleRow, { label: '调试日志', checked: form.debug ?? false, onChange: value => patch('debug', value) }),
+      createElement('div', { className: 'imqb-cfg-group-title' }, '媒体与文件'),
+      createElement(ToggleRow, { label: '视觉理解', checked: form.vision?.enabled ?? false,
+        onChange: value => patch('vision', { ...vision, enabled: value }) }),
+      createElement(TextRow, { label: '视觉模型提供方', value: form.vision?.provider ?? '', onChange: value => patch('vision', { ...vision, provider: value }) }),
+      createElement(TextRow, { label: '视觉模型', value: form.vision?.model ?? '', onChange: value => patch('vision', { ...vision, model: value }) }),
+      createElement(NumberRow, { label: '视觉最大图片体积', value: Math.round((form.vision?.maxBytes ?? 10 * 1024 * 1024) / (1024 * 1024)), minimum: 1, maximum: 100, suffix: 'MB', onChange: value => patch('vision', { ...vision, maxBytes: value * 1024 * 1024 }) }),
+      createElement(NumberRow, { label: '视觉输出上限', value: vision.maxTokens, minimum: 1, maximum: 32768, suffix: 'tokens', onChange: value => patch('vision', { ...vision, maxTokens: value }) }),
+      createElement(NumberRow, { label: '视觉请求超时', value: vision.timeoutMs / 1000, minimum: 1, maximum: 600, suffix: '秒', onChange: value => patch('vision', { ...vision, timeoutMs: value * 1000 }) }),
+      createElement(TextRow, { label: '默认图片描述提示词', value: vision.defaultPrompt, multiline: true, onChange: value => patch('vision', { ...vision, defaultPrompt: value }) }),
+      createElement('div', { className: 'imqb-cfg-group-title' }, '消息与会话'),
+      createElement(SegmentedRow<MessageHandlingMode>, { label: '消息处理方式', help: '排队会在当前任务结束后处理新消息。插话会把新消息加入当前任务，模型完成正在进行的步骤后读取。',
+        value: form.messageHandlingMode ?? 'queue', options: MESSAGE_HANDLING_OPTIONS, disabled: busy, onChange: value => patch('messageHandlingMode', value) }),
+      createElement(NumberRow, { label: '繁忙消息队列上限', value: form.maxQueue ?? 20, minimum: 1, maximum: 200, onChange: value => patch('maxQueue', value) }),
+      createElement(NumberRow, { label: '单条消息字符上限', value: form.textChunkLimit ?? 4500, minimum: 500, maximum: 5000, onChange: value => patch('textChunkLimit', value) }),
+      createElement(NumberRow, { label: '会话闲置回收', value: Math.round((form.sessionIdleTimeout ?? 1_800_000) / 60_000), minimum: 0, maximum: Math.floor(Number.MAX_SAFE_INTEGER / 60_000), suffix: '分钟，0 表示不回收', onChange: value => patch('sessionIdleTimeout', value * 60_000) }),
+      createElement(NumberRow, { label: '回合处理超时', value: Math.round((form.processingTimeoutMs ?? 1_800_000) / 60_000), minimum: 0, maximum: Math.floor(Number.MAX_SAFE_INTEGER / 60_000), suffix: '分钟，0 表示不超时', onChange: value => patch('processingTimeoutMs', value * 60_000) }),
+      createElement(NumberRow, { label: '提问等待时间', value: Math.round((form.askTimeoutMs ?? 300_000) / 60_000), minimum: 1, suffix: '分钟', onChange: value => patch('askTimeoutMs', value * 60_000) }),
+      createElement(SelectRow<'off' | 'c2c' | 'all'>, { label: '非 QQ 回合主动推送', value: form.proactiveDelivery?.externalTurns ?? 'c2c', options: [
+        { value: 'off', label: '关闭' }, { value: 'c2c', label: '仅私聊' }, { value: 'all', label: '私聊和群聊' },
+      ], onChange: value => patch('proactiveDelivery', { externalTurns: value }) }),
+      createElement(ToggleRow, { label: '富媒体下载与理解', checked: form.media?.enabled ?? true,
+        onChange: value => patch('media', { ...media, enabled: value }) }),
+      createElement(NumberRow, { label: '附件下载上限', value: form.media?.maxMB ?? 200, minimum: 1, suffix: 'MB',
+        onChange: value => patch('media', { ...media, maxMB: value }) }),
+      createElement(NumberRow, { label: '附件保留时间', value: form.media?.ttlHours ?? 24, minimum: 0, suffix: '小时，0 表示不清理',
+        onChange: value => patch('media', { ...media, ttlHours: value }) }),
+      createElement(ToggleRow, { label: '发送文件路径白名单', checked: form.sendFile?.restrictPaths ?? true,
+        onChange: value => patch('sendFile', { ...sendFile, restrictPaths: value }) }),
+      createElement(TextRow, { label: '额外文件目录', value: (form.sendFile?.extraRoots ?? []).join('\n'), multiline: true,
+        help: '每行一个允许发送文件的根目录。媒体目录和 Agent 工作目录默认允许。',
+        onChange: value => patch('sendFile', { ...sendFile, extraRoots: value.split('\n') }) }),
+      createElement(NumberRow, { label: '每轮交付文件上限', value: form.sendFile?.maxFiles ?? 4, minimum: 0, maximum: 50,
+        onChange: value => patch('sendFile', { ...sendFile, maxFiles: value }) }),
+      createElement(ToggleRow, { label: '自动发送 Agent 声明的交付文件', checked: form.sendFile?.sendPresentedFiles ?? true,
+        onChange: value => patch('sendFile', { ...sendFile, sendPresentedFiles: value }) }),
+    );
+  }
+
+  if (activeTab === 'private') {
+    tabContent.push(
+      createElement('div', { className: 'imqb-cfg-group-title' }, '私聊接入'),
+      scopeModel('direct'),
+      createElement(SegmentedRow<AccessMode>, { disabled: busy, label: '私聊访问', value: access.c2cMode, options: MODE_OPTIONS,
+        onChange: value => patch('access', { ...access, c2cMode: value }) }),
+      access.c2cMode === 'allowlist' ? createElement(PairClaimPanel, { purpose: 'allow-c2c', title: '私聊白名单', enabled: bindPhase === 'bound', onChange: retry,
+        hint: '生成配对码，让对方在私聊里直接发送此码加入白名单。' }) : null,
+      createElement(ToggleRow, { label: '流式输出', checked: form.streaming ?? true, onChange: value => patch('streaming', value) }),
+      createElement(TextRow, { label: '私聊补充提示词', value: form.directPrompt ?? '', multiline: true,
+        onChange: value => patch('directPrompt', value) }),
+      createElement('div', { className: 'imqb-cfg-group-title' }, '主动问候'),
+      createElement(ToggleRow, { label: '启用私聊主动问候', checked: greeting.enabled, onChange: value => updateGreeting({ enabled: value }) }),
+      createElement(NumberRow, { label: '问候开始时间', value: greeting.quietStartHour, minimum: 0, maximum: 23, suffix: '时', onChange: value => updateGreeting({ quietStartHour: value }) }),
+      createElement(NumberRow, { label: '问候结束时间', value: greeting.quietEndHour, minimum: 0, maximum: 23, suffix: '时', onChange: value => updateGreeting({ quietEndHour: value }) }),
+      createElement(NumberRow, { label: '空闲时间基准', value: Math.round(greeting.idleBaseMs / 60_000), minimum: 1, suffix: '分钟', onChange: value => updateGreeting({ idleBaseMs: value * 60_000 }) }),
+      createElement(NumberRow, { label: '空闲浮动比例', value: Math.round(greeting.jitterRatio * 100), minimum: 0, maximum: 100, suffix: '%', onChange: value => updateGreeting({ jitterRatio: value / 100 }) }),
+      createElement(NumberRow, { label: '每个时段最多问候', value: greeting.maxPerNight, minimum: 0, maximum: 50, suffix: '条', onChange: value => updateGreeting({ maxPerNight: value }) }),
+      createElement(NumberRow, { label: '检查间隔', value: Math.round(greeting.checkIntervalMs / 60_000), minimum: 1, suffix: '分钟', onChange: value => updateGreeting({ checkIntervalMs: value * 60_000 }) }),
+      createElement(NumberRow, { label: '时区偏移', value: greeting.tzOffsetHours, minimum: -12, maximum: 14, suffix: '小时', onChange: value => updateGreeting({ tzOffsetHours: value }) }),
+      createElement(TextRow, { label: '问候语', value: greeting.greetings.join('\n'), multiline: true,
+        help: '每行一条。留空时使用内置问候语。', onChange: value => updateGreeting({ greetings: value.split('\n') }) }),
+      createElement('p', { className: 'imqb-cfg-hint' }, '只会问候先发起过私聊的用户。每条问候语单独一行。'),
+    );
+  }
+
+  if (activeTab === 'group') {
+    const adminPrompt = adminPromptOf(gate.files.adminOpenids);
+    tabContent.push(
+      createElement('div', { className: 'imqb-cfg-group-title' }, '群聊接入'),
+      scopeModel('group'),
+      createElement(ComboboxField, {
+        id: 'imqq-group-preset', label: 'Agent 预设', value: form.groupPreset === GROUP_SAFE_PRESET ? '' : form.groupPreset ?? '',
+        inheritLabel: '内置群聊安全预设', placeholder: '内置群聊安全预设',
+        options: presets.filter(option => option.value !== GROUP_SAFE_PRESET), loading: presetsLoading, disabled: busy,
+        help: '默认仅允许本插件的工具。选择其他预设会将其工具权限开放给群成员。',
+        onChange: value => patch('groupPreset', value.trim() === GROUP_SAFE_PRESET ? '' : value),
+      }),
+      createElement(SegmentedRow<AccessMode>, { disabled: busy, label: '群聊访问', value: access.groupMode, options: MODE_OPTIONS,
+        onChange: value => patch('access', { ...access, groupMode: value }) }),
+      access.groupMode === 'allowlist' ? createElement(PairClaimPanel, { purpose: 'allow-group', title: '群聊白名单', enabled: bindPhase === 'bound', onChange: retry,
+        hint: '生成配对码，让群成员在群里 @ 机器人后发送此码加入白名单。' }) : null,
+      createElement(ToggleRow, { label: '群聊需要 @ 机器人', checked: form.requireMention ?? true,
+        onChange: value => patch('requireMention', value) }),
+      createElement(NumberRow, { label: '群聊历史条数', value: form.historyLimit ?? 10, minimum: 0, maximum: 100, onChange: value => patch('historyLimit', value) }),
+      createElement(TextRow, { label: '群聊补充提示词', value: form.groupPrompt ?? '', multiline: true,
+        onChange: value => patch('groupPrompt', value) }),
+      createElement('div', { className: 'imqb-cfg-group-title' }, '接话频控'),
+      createElement('p', { className: 'imqb-cfg-hint' }, '关闭「群聊需要 @ 机器人」后，普通群消息才参与概率接话。'),
+      createElement(ToggleRow, { label: '启用群聊频控', checked: gate.enabled, onChange: value => updateGate({ enabled: value }) }),
+      createElement(NumberRow, { label: '接话概率', value: Math.round(gate.chance * 100), minimum: 0, maximum: 100, suffix: '%', onChange: value => updateGate({ chance: value / 100 }) }),
+      createElement(NumberRow, { label: '防抖合并时间', value: Math.round(gate.debounceMs / 1000), minimum: 5, suffix: '秒', onChange: value => updateGate({ debounceMs: value * 1000 }) }),
+      createElement(NumberRow, { label: '最小回复间隔', value: Math.round(gate.minIntervalMs / 1000), minimum: 0, maximum: 86_400, suffix: '秒，0 表示不限制', onChange: value => updateGate({ minIntervalMs: value * 1000 }) }),
+      createElement(NumberRow, { label: '每小时回复上限', value: gate.maxPerHour, minimum: 0, maximum: 10_000, suffix: '条，0 表示不限制', onChange: value => updateGate({ maxPerHour: value }) }),
+      createElement(NumberRow, { label: '每天回复上限', value: gate.maxPerDay, minimum: 0, maximum: 100_000, suffix: '条，0 表示不限制', onChange: value => updateGate({ maxPerDay: value }) }),
+      createElement(NumberRow, { label: '暂存消息上限', value: gate.backlogMax, minimum: 0, maximum: 1000, suffix: '条', onChange: value => updateGate({ backlogMax: value }) }),
+      createElement(ToggleRow, { label: '过滤无效短消息', checked: gate.invalid.enabled, onChange: value => updateGate({ invalid: { enabled: value } }) }),
+      createElement(NumberRow, { label: '有效消息最小字数', value: gate.invalid.minLength, minimum: 0, maximum: 1000, onChange: value => updateGate({ invalid: { minLength: value } }) }),
+      createElement(ToggleRow, { label: '过滤重复字串', checked: gate.invalid.dropPureRepeat, onChange: value => updateGate({ invalid: { dropPureRepeat: value } }) }),
+      createElement(ToggleRow, { label: '过滤纯标点', checked: gate.invalid.dropPurePunctuation, onChange: value => updateGate({ invalid: { dropPurePunctuation: value } }) }),
+      createElement(ToggleRow, { label: '过滤语气词', checked: gate.invalid.dropFiller, onChange: value => updateGate({ invalid: { dropFiller: value } }) }),
+      createElement(ToggleRow, { label: '暂存被过滤的消息', checked: gate.backlogInvalid, onChange: value => updateGate({ backlogInvalid: value }) }),
+      createElement(TextRow, { label: '机器人附加 ID', value: gate.botIds.join('\n'), multiline: true, help: '每行一个，用于识别群消息中的 @。', onChange: value => updateGate({ botIds: value.split('\n') }) }),
+      createElement(ToggleRow, { label: '合并转发仅处理文字', checked: gate.skipMergedAttachments, onChange: value => updateGate({ skipMergedAttachments: value }) }),
+      createElement('div', { className: 'imqb-cfg-group-title' }, '管理员与附件审批'),
+      createElement(TextRow, { label: '管理员 OpenID', value: gate.files.adminOpenids.join('\n'), multiline: true,
+        help: '每行一个。管理员发的文件直接放行，其他成员的文件可等待管理员批准。',
+        onChange: value => updateGate({ files: { adminOpenids: value.split('\n') } }) }),
+      createElement(SettingRow, { label: '管理员辨认提示词', htmlFor: `${formId}-admin-prompt` },
+        createElement('textarea', { id: `${formId}-admin-prompt`, className: 'imqb-cfg-textarea', readOnly: true, rows: 4, value: adminPrompt }),
+        createElement(Button, { variant: 'ghost', size: 'sm', type: 'button', onClick: () => { void navigator.clipboard?.writeText(adminPrompt); } }, '复制提示词')),
+      createElement(ToggleRow, { label: '非管理员附件需管理员同意', checked: gate.files.requireAdminApproval,
+        onChange: value => updateGate({ files: { requireAdminApproval: value } }) }),
+      createElement(TextRow, { label: '附件审批关键词', value: gate.files.approvalKeywords.join('\n'), multiline: true,
+        help: '管理员在同一群聊发送其中一个关键词，即可批准最近的附件。',
+        onChange: value => updateGate({ files: { approvalKeywords: value.split('\n') } }) }),
+      createElement(NumberRow, { label: '审批提醒冷却时间', value: gate.files.noticeCooldownMs / 1000, maximum: 86_400, suffix: '秒', onChange: value => updateGate({ files: { noticeCooldownMs: value * 1000 } }) }),
+      createElement(NumberRow, { label: '附件审批有效时间', value: Math.round(gate.files.approvalTtlMs / 60_000), minimum: 1, maximum: 1440, suffix: '分钟',
+        onChange: value => updateGate({ files: { approvalTtlMs: value * 60_000 } }) }),
+    );
+  }
+
+  if (activeTab === 'voice') {
+    tabContent.push(
+      createElement(ToggleRow, { label: '启用语音工具', checked: voice.enabled, onChange: value => updateVoice({ enabled: value }) }),
+      createElement('div', { className: 'imqb-cfg-group-title' }, '语音合成 TTS'),
+      createElement(SelectRow<string>, { label: '合成供应商', value: voice.ttsProvider ?? 'custom', options: voiceProviderOptions(voice.ttsProvider ?? 'custom'),
+        onChange: value => {
+          if (value !== 'custom' && !isBuiltinVoiceProvider(value)) return;
+          const preset = value === 'custom' ? { ttsProtocol: 'openai' as const, ttsBaseUrl: '', ttsModel: '', ttsVoice: '', ttsFormat: 'mp3' } : ttsPresets[value];
+          updateVoice({ ...preset, ttsProvider: value, ttsApiKey: undefined, ttsApiKeyConfigured: false });
+        } }),
+      createElement(TextRow, { label: '服务地址', value: voice.ttsBaseUrl, placeholder: 'https://…', onChange: value => updateVoice({ ttsBaseUrl: value, ttsApiKey: undefined, ttsApiKeyConfigured: false }) }),
+      createElement(TextRow, { label: '服务密钥', value: voice.ttsApiKey ?? '', placeholder: voice.ttsApiKeyConfigured ? '已配置，留空保持不变' : '填写此服务的 API Key', help: voice.ttsProvider === 'aliyun-token-plan' ? '使用 Token Plan 专属 API Key（sk-sp- 开头）。' : undefined, secret: true, onChange: value => updateVoice({ ttsApiKey: value }) }),
+      (voice.ttsProvider ?? 'custom') !== 'custom' ? null : createElement(SelectRow<VoiceConfigWire['ttsProtocol']>, { label: '协议', value: voice.ttsProtocol, options: [{ value: 'gptsovits', label: 'GPT-SoVITS' }, { value: 'openai', label: 'OpenAI 兼容' }, { value: 'fish-audio', label: 'Fish Audio' }, { value: 'volcengine', label: '豆包语音' }], onChange: value => updateVoice({ ttsProtocol: value }) }),
+      createElement(TextRow, { label: voice.ttsProtocol === 'volcengine' ? 'TTS 资源 ID' : '模型', value: voice.ttsModel, onChange: value => updateVoice({ ttsModel: value }) }),
+      createElement(TextRow, { label: '音色', placeholder: voice.ttsProtocol === 'fish-audio' ? '可选，Fish Audio 的 reference_id' : undefined, value: voice.ttsVoice, onChange: value => updateVoice({ ttsVoice: value }) }),
+      createElement(TextRow, { label: '音频格式', value: voice.ttsFormat, onChange: value => updateVoice({ ttsFormat: value }) }),
+      createElement('div', { className: 'imqb-cfg-group-title' }, '语音转写 ASR'),
+      createElement(SelectRow<string>, { label: '识别供应商', value: voice.asrProvider ?? 'custom', options: voiceProviderOptions(voice.asrProvider ?? 'custom'),
+        onChange: value => {
+          if (value !== 'custom' && !isBuiltinVoiceProvider(value)) return;
+          const preset = value === 'custom' ? { asrBaseUrl: '', asrModel: '' } : asrPresets[value];
+          updateVoice({ ...preset, asrProvider: value, asrApiKey: undefined, asrApiKeyConfigured: false });
+        } }),
+      createElement(TextRow, { label: '服务地址', value: voice.asrBaseUrl, placeholder: 'https://…', onChange: value => updateVoice({ asrBaseUrl: value, asrApiKey: undefined, asrApiKeyConfigured: false }) }),
+      createElement(TextRow, { label: '服务密钥', value: voice.asrApiKey ?? '', placeholder: voice.asrApiKeyConfigured ? '已配置，留空保持不变' : '填写此服务的 API Key', secret: true, onChange: value => updateVoice({ asrApiKey: value }) }),
+      createElement(TextRow, { label: voice.asrProvider === 'volcengine' || voice.asrProvider === 'volc-plan' ? 'ASR 资源 ID' : '模型', value: voice.asrModel, help: voice.asrProvider === 'volc-plan' ? '使用套餐专属密钥。转写支持 16 kHz、16 位单声道 PCM WAV。' : voice.asrProvider === 'aliyun-token-plan' ? '使用 sk-sp- 开头的套餐密钥。每段音频最长 5 分钟。' : undefined, onChange: value => updateVoice({ asrModel: value }) }),
+      createElement(ToggleRow, { label: '合成后自动发送语音', checked: voice.autoSend, onChange: value => updateVoice({ autoSend: value }) }),
+      createElement(NumberRow, { label: '请求超时', value: Math.round(voice.timeoutMs / 1000), minimum: 3, maximum: 600, suffix: '秒', onChange: value => updateVoice({ timeoutMs: value * 1000 }) }),
+    );
+  }
+
+  if (activeTab === 'drawing') {
+    tabContent.push(
+      createElement(ToggleRow, { label: '启用绘画工具', checked: drawing.enabled, onChange: value => updateDrawing({ enabled: value }) }),
+      createElement(SelectRow<'custom' | keyof typeof drawingPresets>, { label: '绘画供应商', value: drawingProvider, options: [
+        { value: 'pipi', label: '皮皮智绘' }, { value: 'volc-plan', label: '火山方舟 Agent Plan' }, { value: 'custom', label: '自定义端点' },
+      ], onChange: provider => updateDrawing({ ...(provider === 'custom' ? { baseUrl: '', model: '', size: '1024x1024', protocol: 'auto' } as const : drawingPresets[provider]), apiKey: undefined, apiKeyConfigured: false }) }),
+      drawingProvider === 'custom' && createElement(TextRow, { label: '接口地址', value: drawing.baseUrl, placeholder: 'https://…/v1', onChange: value => updateDrawing({ baseUrl: value, apiKey: undefined, apiKeyConfigured: false }) }),
+      createElement(TextRow, { label: 'API 密钥', value: drawing.apiKey ?? '', placeholder: drawing.apiKeyConfigured ? '已配置，留空保持不变' : '填写所选绘画供应商的 API Key', secret: true, onChange: value => updateDrawing({ apiKey: value }) }),
+      createElement(TextRow, { label: '模型', value: drawing.model, help: drawingProvider === 'pipi' ? 'image-1 使用 GPT，image-2 使用 Grok。' : undefined, onChange: value => updateDrawing({ model: value }) }),
+      createElement(TextRow, { label: '默认图片尺寸', value: drawing.size, placeholder: '1024x1024', onChange: value => updateDrawing({ size: value }) }),
+      drawingProvider === 'custom' && createElement(SelectRow<'auto' | 'images' | 'chat'>, { label: '生成协议', value: drawing.protocol, options: [
+        { value: 'auto', label: '自动尝试' }, { value: 'images', label: 'Images API' }, { value: 'chat', label: 'Chat Completions' },
+      ], onChange: value => updateDrawing({ protocol: value }) }),
+      createElement(NumberRow, { label: '请求超时', value: Math.round(drawing.timeoutMs / 1000), minimum: 3, maximum: 600, suffix: '秒', onChange: value => updateDrawing({ timeoutMs: value * 1000 }) }),
+      createElement('div', { className: 'imqb-cfg-group-title' }, '表情包'),
+      createElement(ToggleRow, { label: '启用表情包工具', checked: meme.enabled, onChange: value => patch('meme', { ...meme, enabled: value }) }),
+      createElement(NumberRow, { label: '每次回复发送概率', value: Math.round(meme.chance * 100), minimum: 0, maximum: 100, suffix: '%',
+        onChange: value => patch('meme', { ...meme, chance: value / 100 }) }),
+      createElement(TextRow, { label: '表情包图库目录', value: meme.packDir, placeholder: '留空自动检索',
+        help: '留空时自动检索 DSH/meme-packs 图库。为发送表情包，请将图库目录加入上方「额外文件目录」。', onChange: value => patch('meme', { ...meme, packDir: value }) }),
+      createElement(NumberRow, { label: '避免重复的近期图片数', value: meme.maxRecent, minimum: 1, maximum: 100,
+        onChange: value => patch('meme', { ...meme, maxRecent: value }) }),
+      createElement('div', { className: 'imqb-cfg-group-title' }, '角色提示词'),
+      createElement(TextRow, { label: '角色外观设定', value: drawing.characterPrompt, multiline: true,
+        onChange: value => updateDrawing({ characterPrompt: value }) }),
+      createElement(TextRow, { label: '自动触发角色设定的关键词', value: drawing.characterKeywords.join('\n'), multiline: true,
+        help: '每行一个关键词。绘图提示词命中任一关键词时会自动附加角色设定。',
+        onChange: value => updateDrawing({ characterKeywords: value.split('\n') }) }),
+    );
+  }
+
+  return layout(createElement('form', { id: formId, className: 'imqb-cfg-form', onSubmit: submit, 'aria-busy': busy },
+    loadFeedback,
+    createElement('fieldset', { className: 'imqb-cfg-fields', disabled: busy },
+      ...tabContent,
+    )),
     createElement('div', { className: 'imqb-cfg-footer' },
       createElement('p', { className: `imqb-cfg-note${result === null ? '' : result.kind === 'failed' ? ' imqb-cfg-note--error' : ' imqb-cfg-note--ok'}`, role: result?.kind === 'failed' ? 'alert' : 'status', 'aria-live': 'polite' }, message),
       createElement('div', { className: 'imqb-cfg-footer-actions' },
         pendingConfirmation.current !== null || result?.kind === 'failed' ? createElement(Button, {
           variant: 'ghost', size: 'sm', disabled: busy || loading, onClick: retry,
         }, loading ? '刷新中…' : '刷新配置') : null,
-        createElement(Button, { variant: 'ghost', size: 'sm', disabled: busy || !dirty, onClick: () => { replaceDraft({ baseline, form: baseline }); setResult(null); setDraftNotice(null); } }, '撤销修改'),
-        createElement(Button, { variant: 'primary', size: 'sm', type: 'submit', disabled: busy || !dirty }, busy ? '保存中…' : '保存'),
+        createElement(Button, { variant: 'ghost', size: 'sm', disabled: busy || !hasChanges, onClick: () => { replaceDraft({ baseline, form: baseline }); setResult(null); setDraftNotice(null); } }, '撤销修改'),
+        createElement(Button, { variant: 'primary', size: 'sm', type: 'submit', form: formId, disabled: busy || !hasChanges }, busy ? '保存中…' : '保存'),
       ),
     ),
   );

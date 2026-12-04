@@ -24,6 +24,11 @@ export interface QQBotSender {
   openStream(target: ReplyTarget): StreamSessionLike;
 }
 
+/** 发送一条 QQ Bot 私聊主动问候。 */
+export interface PrivateGreetingSender {
+  sendMarkdown(target: ReplyTarget, content: string): Promise<unknown>;
+}
+
 export class OutboundBuffer {
   private buffer = '';
   private flushing = false;

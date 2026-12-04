@@ -24,6 +24,8 @@ import {
 import { clearGroupHistory } from '../features/history-store.ts';
 import { ARCHIVED_SESSION_NOTICE, SESSION_BUSY_NOTICE } from '../shared/session-notice.ts';
 import type { MiddlewareContext } from '@tencent-connect/qqbot-nodejs';
+import { qqSessionName } from '../session/session-title.ts';
+import { grantMedia } from '../media/group-media.ts';
 
 // ── 类型定义 ──
 
@@ -57,11 +59,13 @@ interface HistoryEntry {
 
 interface MentionState {
   wasMentioned?: boolean;
+  implicit?: boolean;
 }
 
 interface MiddlewareState {
   quote?: ResolvedQuote;
   history?: HistoryEntry[];
+  gateHistory?: HistoryEntry[];
   envelope?: string;
   mention?: MentionState;
   processedAttachments?: ProcessedAttachment[];
@@ -136,7 +140,7 @@ export async function handleInbound(
   // ── 获取或创建会话 ──
   let record;
   try {
-    record = await manager.getOrCreate(scope, peerId, msg.senderId, replyTarget);
+    record = await manager.getOrCreate(scope, peerId, msg.senderId, replyTarget, qqSessionName(ctx, scope, peerId));
   } catch (err) {
     logger.error(`ERROR creating session: ${err instanceof Error ? err.message : String(err)}`);
     // 同一会话同一种原因连续失败时只提示一次：用户刚收到过同样的说明，
@@ -172,6 +176,9 @@ export async function handleInbound(
 
   // 群消息计入上下文后清空历史缓存（避免下次 @ 时重复组包）
   if (scope === 'group') {
+    for (const file of [...mwState.downloadedFiles ?? [], ...mwState.downloadedQuoteFiles ?? []]) {
+      grantMedia(record.agent, file.localPath);
+    }
     clearGroupHistory(config.appId, msg.groupOpenid ?? msg.senderId);
   }
 
@@ -206,7 +213,7 @@ function assembleAgentBody(
   logger: Logger,
 ): string | null {
   const isGroup = scope === 'group';
-  const wasMentioned = state.mention?.wasMentioned ?? false;
+  const wasMentioned = !!(state.mention?.wasMentioned || state.mention?.implicit);
 
   const userContent = buildUserContent(msg, state, logger);
 
@@ -218,7 +225,7 @@ function assembleAgentBody(
   const dynamicCtx = buildDynamicCtx(msg, state);
 
   const base = dynamicCtx ? `${dynamicCtx}${userMessage}` : userMessage;
-  const agentBody = buildAgentBody(base, state.history, isGroup, wasMentioned);
+  const agentBody = buildAgentBody(base, state.gateHistory ?? state.history, isGroup, wasMentioned || !!state.gateHistory);
 
   return agentBody;
 }

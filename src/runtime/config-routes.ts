@@ -19,7 +19,14 @@ import {
   AccessConfigConflict,
 } from '../setup/persist.ts';
 import { getProfileDir } from '../shared/index.ts';
-import { AccessControlSchema } from '../config.ts';
+import {
+  AccessControlSchema,
+  DrawingConfigSchema,
+  GateConfigSchema,
+  GreetingConfigSchema,
+  MemeConfigSchema,
+  VoiceConfigSchema,
+} from '../config.ts';
 import { CONFIG_METHODS, RPC_ERROR_CODES } from '../shared/rpc-protocol.ts';
 import { MESSAGE_HANDLING_MODES, type MessageHandlingMode } from '../shared/message-handling-mode.ts';
 import type { ModelOptionsProvider } from './model-options.ts';
@@ -38,16 +45,6 @@ export interface ConfigRpcOptions {
   onUpdateConfig?: (config: Record<string, unknown>) => boolean;
 }
 
-/** 可经 UI 编辑的配置键（白名单：只收用户必要的字段，其余走 patch/env） */
-const EDITABLE_CONFIG_KEYS = new Set([
-  'requireMention', 'streaming', 'showToolResults', 'debug',
-  'provider', 'model', 'preset',
-  'groupPrompt', 'directPrompt',
-  'messageHandlingMode',
-  'access',
-  'cwd',
-]);
-
 /** 白名单键的子 Schema（服务端校验：客户端校验仅为体验） */
 const EDITABLE_CONFIG_SCHEMAS: Record<string, (value: unknown) => unknown> = {
   requireMention: (v) => booleanSchema(v, 'requireMention'),
@@ -57,12 +54,79 @@ const EDITABLE_CONFIG_SCHEMAS: Record<string, (value: unknown) => unknown> = {
   provider: stringSchema('provider'),
   model: stringSchema('model'),
   preset: stringSchema('preset'),
+  groupPreset: stringSchema('groupPreset'),
+  directProvider: stringSchema('directProvider'),
+  directModel: stringSchema('directModel'),
+  groupProvider: stringSchema('groupProvider'),
+  groupModel: stringSchema('groupModel'),
+
   groupPrompt: stringSchema('groupPrompt'),
   directPrompt: stringSchema('directPrompt'),
   messageHandlingMode: messageHandlingModeSchema,
   access: (v) => AccessControlSchema(v as never),
   cwd: cwdSchema,
+  gate: (v) => GateConfigSchema(v as never),
+  meme: (v) => MemeConfigSchema(v as never),
+  voice: (v) => VoiceConfigSchema(v as never),
+  drawing: (v) => DrawingConfigSchema(v as never),
+  greeting: (v) => GreetingConfigSchema(v as never),
+  textChunkLimit: (v) => boundedNumber(v, 'textChunkLimit', 1, 5000),
+  sessionIdleTimeout: (v) => boundedNumber(v, 'sessionIdleTimeout', 0, Number.MAX_SAFE_INTEGER),
+  maxQueue: (v) => boundedNumber(v, 'maxQueue', 0, 200),
+  processingTimeoutMs: (v) => boundedNumber(v, 'processingTimeoutMs', 0, Number.MAX_SAFE_INTEGER),
+  askTimeoutMs: (v) => boundedNumber(v, 'askTimeoutMs', 0, Number.MAX_SAFE_INTEGER),
+  historyLimit: (v) => boundedNumber(v, 'historyLimit', 0, 1000),
+  media: (v) => objectConfig(v, 'media', {
+    enabled: (value) => booleanSchema(value, 'media.enabled'),
+    maxMB: (value) => boundedNumber(value, 'media.maxMB', 1, 2_048),
+    ttlHours: (value) => boundedNumber(value, 'media.ttlHours', 0, 8_760),
+  }),
+  vision: (v) => objectConfig(v, 'vision', {
+    enabled: (value) => booleanSchema(value, 'vision.enabled'),
+    provider: stringSchema('vision.provider'),
+    model: stringSchema('vision.model'),
+    defaultPrompt: stringSchema('vision.defaultPrompt'),
+    maxBytes: (value) => boundedNumber(value, 'vision.maxBytes', 1_024, 100 * 1024 * 1024),
+    maxTokens: (value) => boundedNumber(value, 'vision.maxTokens', 1, 32_768),
+    timeoutMs: (value) => boundedNumber(value, 'vision.timeoutMs', 1_000, 600_000),
+  }),
+  sendFile: (v) => objectConfig(v, 'sendFile', {
+    restrictPaths: (value) => booleanSchema(value, 'sendFile.restrictPaths'),
+    extraRoots: stringArraySchema('sendFile.extraRoots'),
+    sendPresentedFiles: (value) => booleanSchema(value, 'sendFile.sendPresentedFiles'),
+    maxFiles: (value) => boundedNumber(value, 'sendFile.maxFiles', 0, 50),
+  }),
+  proactiveDelivery: (v) => objectConfig(v, 'proactiveDelivery', {
+    externalTurns: (value) => {
+      if (typeof value !== 'string' || !['off', 'c2c', 'all'].includes(value)) throw new TypeError('proactiveDelivery.externalTurns 必须是 off、c2c 或 all');
+      return value;
+    },
+  }),
 };
+
+function boundedNumber(value: unknown, name: string, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max) throw new TypeError(`${name} 必须在 ${min}~${max} 范围内`);
+  return value;
+}
+
+function stringArraySchema(name: string): (value: unknown) => string[] {
+  return (value) => {
+    if (!Array.isArray(value) || !value.every((entry) => typeof entry === 'string')) throw new TypeError(`${name} 必须是字符串数组`);
+    return value.map((entry: string) => entry.trim()).filter(Boolean);
+  };
+}
+
+function objectConfig(value: unknown, name: string, validators: Record<string, (entry: unknown, fieldName: string) => unknown>): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError(`${name} 必须是对象`);
+  const source = value as Record<string, unknown>;
+  const output: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(source)) {
+    const check = validators[key];
+    if (!Object.hasOwn(validators, key) || !check) throw new TypeError(`不支持的字段: ${name}.${key}`);
+    output[key] = check(entry, `${name}.${key}`);
+  }
+  return output;
+}
 
 function messageHandlingModeSchema(value: unknown): MessageHandlingMode {
   if (typeof value !== 'string' || !MESSAGE_HANDLING_MODES.includes(value as MessageHandlingMode)) {
@@ -143,11 +207,26 @@ export function createConfigRpcHandler(logger: Logger, options: ConfigRpcOptions
 function handleConfigGet(options: ConfigRpcOptions): RpcResult {
   const current = options.currentConfig?.() ?? {};
   // Never return secrets or configuration belonging to the retired memory backend.
-  const { appSecret: _s, memory: _retired, ...safe } = current;
+  const { appId: _rawId, appSecret: _s, memory: _retired, ...safe } = current;
+  const safeVoice = safe.voice === undefined ? undefined : (() => {
+    const { ttsApiKey, asrApiKey, ...voice } = safe.voice as Record<string, unknown>;
+    return { ...voice, ttsApiKeyConfigured: typeof ttsApiKey === 'string' && ttsApiKey !== '', asrApiKeyConfigured: typeof asrApiKey === 'string' && asrApiKey !== '' };
+  })();
+  const safeDrawing = safe.drawing === undefined ? undefined : (() => {
+    const { apiKey, ...drawing } = safe.drawing as Record<string, unknown>;
+    return { ...drawing, apiKeyConfigured: typeof apiKey === 'string' && apiKey !== '' };
+  })();
   try {
     const expectedAppId = options.boundAppId?.() ?? (typeof current.appId === 'string' ? current.appId : undefined);
     const { access, appId, revision } = readProfileAccessSnapshot(current.access, getProfileDir() ?? undefined, expectedAppId);
-    return rpcOk({ config: { ...safe, ...(appId ? { appId } : {}), access, accessRevision: revision } });
+    return rpcOk({ config: {
+      ...safe,
+      ...(safeVoice === undefined ? {} : { voice: safeVoice }),
+      ...(safeDrawing === undefined ? {} : { drawing: safeDrawing }),
+      ...(appId ? { appId } : {}),
+      access,
+      accessRevision: revision,
+    } });
   } catch (error) {
     return rpcFailure('config/unreadable', error instanceof AccessConfigConflict ? error.message : '无法读取访问设置，请检查 profile 配置文件。');
   }
@@ -166,11 +245,13 @@ function handleConfigSet(payload: Record<string, unknown>, options: ConfigRpcOpt
   }
   // 白名单与凭据字段拦截
   for (const key of Object.keys(payload)) {
-    if (key !== 'accessRevision' && key !== 'expectedAppId' && !EDITABLE_CONFIG_KEYS.has(key)) {
+    if (key !== 'accessRevision' && key !== 'expectedAppId' && !Object.hasOwn(EDITABLE_CONFIG_SCHEMAS, key)) {
       const reason = key === 'appId' || key === 'appSecret' ? '凭据请使用绑定/更换/解绑功能' : '不支持的字段';
       return rpcFailure('config/invalid', `${reason}: ${key}`);
     }
   }
+
+  const current = options.currentConfig?.() ?? {};
 
   // 逐键 Schema 校验（非法值拒绝，返回首个错误）
   let validated: Record<string, unknown>;
@@ -178,7 +259,32 @@ function handleConfigSet(payload: Record<string, unknown>, options: ConfigRpcOpt
     validated = Object.fromEntries(Object.entries(payload).filter(([key]) => key !== 'accessRevision' && key !== 'expectedAppId').map(([key, value]) => {
       const check = EDITABLE_CONFIG_SCHEMAS[key];
       if (check === undefined) throw new TypeError(`不支持的字段: ${key}`);
-      return [key, check(value)];
+      const currentValue = current[key];
+      if (key === 'voice' || key === 'drawing') {
+        if (!isRecord(value)) throw new TypeError(`${key} 必须是对象`);
+        const patch = { ...value };
+        for (const field of key === 'voice' ? ['ttsApiKey', 'asrApiKey'] : ['apiKey']) {
+          if (patch[field] === '') delete patch[field];
+        }
+        const previous = isRecord(currentValue) ? currentValue : {};
+        if (key === 'voice') {
+          for (const kind of ['tts', 'asr']) {
+            const changed = (suffix: string, fallback: string) => {
+              const field = `${kind}${suffix}`;
+              return field in patch && patch[field] !== (previous[field] ?? fallback);
+            };
+            if ((changed('Provider', 'custom') || changed('BaseUrl', '')) && !patch[`${kind}ApiKey`]) patch[`${kind}ApiKey`] = '';
+          }
+        } else if (!patch.apiKey && (('baseUrl' in patch && patch.baseUrl !== (previous.baseUrl ?? ''))
+          || ('provider' in patch && patch.provider !== (previous.provider ?? 'custom')))) patch.apiKey = '';
+        const schema = key === 'voice' ? VoiceConfigSchema : DrawingConfigSchema;
+        for (const field of Object.keys(patch)) {
+          if (!Object.hasOwn(schema.dict ?? {}, field) || patch[field] === null) throw new TypeError(`无效字段: ${key}.${field}`);
+        }
+        const checked = check(patch) as Record<string, unknown>;
+        return [key, Object.fromEntries(Object.keys(patch).map(field => [field, checked[field]]))];
+      }
+      return [key, check(key === 'access' ? value : mergeConfigValue(currentValue, value))];
     }));
   } catch (err) {
     return rpcFailure('config/invalid', err instanceof TypeError ? err.message : String(err));
@@ -187,7 +293,6 @@ function handleConfigSet(payload: Record<string, unknown>, options: ConfigRpcOpt
   let persisted: boolean;
   try {
     const profileDir = getProfileDir() ?? undefined;
-    const current = options.currentConfig?.() ?? {};
     const expectedAppId = options.boundAppId?.() ?? (typeof current.appId === 'string' ? current.appId : undefined);
     const { revision, appId } = readProfileAccessSnapshot(current.access, profileDir, expectedAppId);
     if (payload.expectedAppId !== (appId.length === 0 ? null : appId)) {
@@ -211,4 +316,13 @@ function handleConfigSet(payload: Record<string, unknown>, options: ConfigRpcOpt
   }
   logger.info('配置已保存，插件将自动重载');
   return rpcOk({ ok: true, message: '配置已保存，插件将自动重载（进行中的机器人会话将重置）' });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function mergeConfigValue(current: unknown, update: unknown): unknown {
+  if (!isRecord(current) || !isRecord(update)) return update;
+  return { ...current, ...Object.fromEntries(Object.entries(update).map(([key, value]) => [key, mergeConfigValue(current[key], value)])) };
 }

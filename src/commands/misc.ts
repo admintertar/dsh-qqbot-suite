@@ -47,10 +47,11 @@ export function versionCommand({ manager }: CommandDeps): CategorizedCommand {
     category: 'qqbot',
     scope: 'all',
     description: '查看版本信息',
-    handler: () => {
-      const current = manager.getEffectiveModel('c2c', '');
+    handler: (ctx) => {
+      const { scope, peerId } = getScopePeer(ctx);
+      const current = manager.getEffectiveModel(scope, peerId);
       const modelInfo = current ? `${current.provider}/${current.model}` : '宿主默认';
-      return `dsh-qqbot v${PLUGIN_VERSION} | model: ${modelInfo}`;
+      return `dsh-qqbot-suite v${PLUGIN_VERSION} | model: ${modelInfo}`;
     },
   };
 }

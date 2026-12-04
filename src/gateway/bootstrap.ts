@@ -15,7 +15,7 @@ import { ReplyLimiter } from '../transport/reply-limiter.ts';
 import { cacheMsgId, cacheEventId } from '../transport/msgid-cache.ts';
 import { resolveReplyTarget, sendResolvedMarkdown } from '../transport/reply-target.ts';
 import type { ToolsRegistryLike } from '../transport/tool-presenter.ts';
-import type { QQBotSender } from '../transport/outbound-buffer.ts';
+import type { PrivateGreetingSender, QQBotSender } from '../transport/outbound-buffer.ts';
 import { QuestionChannel } from '../features/question-channel.ts';
 import { ApprovalChannel, type ApprovalChannelContext } from '../features/approval-channel.ts';
 import { decodeButtonData } from '../features/button-utils.ts';
@@ -33,7 +33,12 @@ import { setupMiddlewares } from './middleware-setup.ts';
 import { startMediaCleanup } from '../media/media-cleaner.ts';
 import { ensureVisionInputModal, registerDescribeImageTool } from '../media/vision-tool.ts';
 import { registerSendFileTool, type MediaSenderLike } from '../media/send-file-tool.ts';
+import { registerDrawingTool } from '../media/drawing-tool.ts';
+import { registerVoiceTools } from '../media/voice-tools.ts';
+import { registerMemeTool } from '../media/meme-tool.ts';
+import { ProactiveGreeting } from '../features/proactive-greeting.ts';
 import { DeliverablesDeliverer } from '../transport/deliverables.ts';
+import { GROUP_SAFE_PRESET } from '../shared/group-preset.ts';
 
 /**
  * interaction 统一分发器：按 button_data 的顶层 `t` 判别字段，路由到对应
@@ -86,11 +91,12 @@ export async function bootstrapGateway(
   logger.info(`QQBot SDK initialized (UA: ${userAgent})`);
 
   // ── 中间件链 ──
-  setupMiddlewares(bot, config, manager, logger);
+  const disposeMiddlewares = setupMiddlewares(bot, config, manager, logger);
 
   // ── 入站：经过中间件链后的消息交给 dsh agent ──
   bot.on('message', async (mCtx: MiddlewareContext) => {
     const msg = mCtx.message;
+    if (msg.kind === 'c2c' || msg.kind === 'dm') greeting.record(msg.senderId, msg.senderName);
     // 记录最近 msgId，供无上下文的出站发送（文件发送显式 target、主动推送等）获取被动回复目标
     cacheMsgId(mCtx.replyTarget.scope, mCtx.replyTarget.targetId, mCtx.replyTarget.msgId);
     if (config.debug) {
@@ -121,6 +127,11 @@ export async function bootstrapGateway(
       },
     }),
   };
+  const greetingSender: PrivateGreetingSender = {
+    sendMarkdown: (target, content) => bot.sendMarkdown(resolveReplyTarget(target, replyLimiter, false), content),
+  };
+  const greeting = new ProactiveGreeting(config.greeting, greetingSender, logger);
+  greeting.start();
 
   // ── 附件发送适配器（qqbot_send_file 工具与交付物投递共用） ──
   // 包装 bot：让文件发送也走 msgId 兜底 + 被动回复限额管控。
@@ -211,6 +222,25 @@ export async function bootstrapGateway(
 
   // ── 附件发送工具注册（qqbot_send_file，发送器见上方 mediaSender） ──
   registerSendFileTool(ctx, mediaSender, manager, config, logger, turnTracker);
+  registerDrawingTool(ctx, config.drawing, logger);
+  registerVoiceTools(ctx, config.voice, config.sendFile, config.cwd, logger);
+  registerMemeTool(ctx, config.meme, config.sendFile, config.cwd, logger);
+
+  // The restriction lives in the preset itself so desktop-initiated resumes inherit it too.
+  try {
+    const presets = ctx.get('agentPresets') as { register?(definition: unknown): Promise<() => Promise<void>> } | undefined;
+    if (presets?.register) {
+      const unregister = await presets.register({
+        id: GROUP_SAFE_PRESET, name: 'QQ Bot Suite 群聊安全预设',
+        description: '仅开放当前群可用的 QQ Bot Suite 工具',
+        plugins: [
+          { name: '@deepseek-ai/dsh-tool-executor-native', useHostBase: true },
+          { name: new URL('../session/group-policy.js', import.meta.url).href },
+        ],
+      });
+      ctx.effect(() => unregister, 'qqbot-suite.group-preset');
+    }
+  } catch (error) { logger.warn(`无法注册群聊安全预设：${String(error)}`); }
 
   // ── 生命周期 ──
   (ctx as unknown as { effect(fn: () => (() => Promise<void>) | void, name?: string): void })
@@ -223,6 +253,8 @@ export async function bootstrapGateway(
       return async () => {
         logger.info('Shutting down');
         questionChannel.uninstall();
+        disposeMiddlewares();
+        greeting.dispose();
         await manager.disposeAll();
         bot.stop();
       };

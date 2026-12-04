@@ -17,6 +17,81 @@ export interface AccessControlConfig {
   groupAllow: string[];
 }
 
+export interface GateConfig {
+  enabled: boolean;
+  chance: number;
+  minIntervalMs: number;
+  maxPerHour: number;
+  maxPerDay: number;
+  debounceMs: number;
+  backlogMax: number;
+  backlogInvalid: boolean;
+  invalid: {
+    enabled: boolean;
+    minLength: number;
+    dropPureRepeat: boolean;
+    dropPurePunctuation: boolean;
+    dropFiller: boolean;
+  };
+  files: {
+    requireAdminApproval: boolean;
+    adminOpenids: string[];
+    approvalKeywords: string[];
+    approvalTtlMs: number;
+    noticeCooldownMs: number;
+  };
+  skipMergedAttachments: boolean;
+  botIds: string[];
+}
+
+export interface MemeConfig {
+  enabled: boolean;
+  packDir: string;
+  chance: number;
+  maxRecent: number;
+}
+
+export interface VoiceConfig {
+  enabled: boolean;
+  ttsBaseUrl: string;
+  ttsApiKey: string;
+  ttsProtocol: 'gptsovits' | 'openai' | 'fish-audio' | 'volcengine' | 'aliyun-token-plan';
+  ttsProvider: 'custom' | 'gpt-sovits' | 'openai' | 'fish-audio' | 'volcengine' | 'volc-plan' | 'aliyun-token-plan';
+  ttsModel: string;
+  ttsVoice: string;
+  ttsFormat: string;
+  asrBaseUrl: string;
+  asrApiKey: string;
+  asrProvider: 'custom' | 'openai' | 'fish-audio' | 'volcengine' | 'volc-plan' | 'aliyun-token-plan';
+  asrModel: string;
+  autoSend: boolean;
+  timeoutMs: number;
+}
+
+export interface DrawingConfig {
+  enabled: boolean;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  size: string;
+  protocol: 'auto' | 'images' | 'chat';
+  timeoutMs: number;
+  characterPrompt: string;
+  characterKeywords: string[];
+}
+
+export interface GreetingConfig {
+  enabled: boolean;
+  idleBaseMs: number;
+  jitterRatio: number;
+  quietStartHour: number;
+  quietEndHour: number;
+  maxPerNight: number;
+  checkIntervalMs: number;
+  tzOffsetHours: number;
+  greetings: string[];
+}
+
 export interface MediaConfig {
   /** 是否启用富媒体理解（图片/视频下载 + 工具分析） */
   enabled: boolean;
@@ -82,8 +157,17 @@ export interface ImQQBotConfig {
   provider?: string;
   /** 模型名称 */
   model?: string;
+  /** 私聊范围默认模型，为空时跟随基础模型 */
+  directModel?: string;
+  /** 私聊范围默认模型提供方 */
+  directProvider?: string;
+  /** 群聊范围默认模型，为空时跟随基础模型 */
+  groupModel?: string;
+  /** 群聊范围默认模型提供方 */
+  groupProvider?: string;
   /** Agent preset id */
   preset?: string;
+  groupPreset?: string;
   /** Agent 工作目录（缺省 ~/.dsh-qqbot/workspace，不随宿主进程 cwd） */
   cwd?: string;
   /** 是否启用群消息 @mention 门控 */
@@ -121,7 +205,154 @@ export interface ImQQBotConfig {
   sendFile: SendFileConfig;
   /** 主动推送策略 */
   proactiveDelivery: ProactiveDeliveryConfig;
+  /** 群聊频控、附件审批与未命中 @ 时的消息策略 */
+  gate: GateConfig;
+  /** 表情包图库配置 */
+  meme: MemeConfig;
+  /** TTS / ASR 外接服务配置 */
+  voice: VoiceConfig;
+  /** 图片生成服务配置 */
+  drawing: DrawingConfig;
+  /** 私聊主动问候配置 */
+  greeting: GreetingConfig;
 }
+
+export const GateConfigSchema: Schema<GateConfig> = Schema.object({
+  enabled: Schema.boolean().default(true),
+  chance: Schema.number().min(0).max(1).default(0.25),
+  minIntervalMs: Schema.number().min(0).max(86_400_000).default(0),
+  maxPerHour: Schema.number().min(0).max(10_000).default(0),
+  maxPerDay: Schema.number().min(0).max(100_000).default(0),
+  debounceMs: Schema.number().min(5_000).max(3_600_000).default(30_000),
+  backlogMax: Schema.number().min(0).max(1000).default(30),
+  backlogInvalid: Schema.boolean().default(false),
+  invalid: Schema.object({
+    enabled: Schema.boolean().default(true),
+    minLength: Schema.number().min(0).max(1000).default(2),
+    dropPureRepeat: Schema.boolean().default(true),
+    dropPurePunctuation: Schema.boolean().default(true),
+    dropFiller: Schema.boolean().default(true),
+  }).default({ enabled: true, minLength: 2, dropPureRepeat: true, dropPurePunctuation: true, dropFiller: true }),
+  files: Schema.object({
+    requireAdminApproval: Schema.boolean().default(true),
+    adminOpenids: Schema.array(Schema.string()).default([]),
+    approvalKeywords: Schema.array(Schema.string()).default(['同意', '允许', '可以读', '读吧', '批准', '看吧']),
+    approvalTtlMs: Schema.number().min(1_000).max(86_400_000).default(600_000),
+    noticeCooldownMs: Schema.number().min(0).max(86_400_000).default(300_000),
+  }).default({
+    requireAdminApproval: true,
+    adminOpenids: [],
+    approvalKeywords: ['同意', '允许', '可以读', '读吧', '批准', '看吧'],
+    approvalTtlMs: 600_000,
+    noticeCooldownMs: 300_000,
+  }),
+  skipMergedAttachments: Schema.boolean().default(true),
+  botIds: Schema.array(Schema.string()).default([]),
+}).default({
+  enabled: true,
+  chance: 0.25,
+  minIntervalMs: 0,
+  maxPerHour: 0,
+  maxPerDay: 0,
+  debounceMs: 30_000,
+  backlogMax: 30,
+  backlogInvalid: false,
+  invalid: { enabled: true, minLength: 2, dropPureRepeat: true, dropPurePunctuation: true, dropFiller: true },
+  files: {
+    requireAdminApproval: true,
+    adminOpenids: [],
+    approvalKeywords: ['同意', '允许', '可以读', '读吧', '批准', '看吧'],
+    approvalTtlMs: 600_000,
+    noticeCooldownMs: 300_000,
+  },
+  skipMergedAttachments: true,
+  botIds: [],
+});
+
+export const MemeConfigSchema: Schema<MemeConfig> = Schema.object({
+  enabled: Schema.boolean().default(true),
+  packDir: Schema.string().default(''),
+  chance: Schema.number().min(0).max(1).default(0.6),
+  maxRecent: Schema.number().min(0).max(100).default(3),
+}).default({ enabled: true, packDir: '', chance: 0.6, maxRecent: 3 });
+
+export const VoiceConfigSchema: Schema<VoiceConfig> = Schema.object({
+  enabled: Schema.boolean().default(true),
+  ttsBaseUrl: Schema.string().default(''),
+  ttsApiKey: Schema.string().default(''),
+  ttsProtocol: Schema.union(['gptsovits', 'openai', 'fish-audio', 'volcengine', 'aliyun-token-plan']).default('gptsovits'),
+  ttsProvider: Schema.union(['custom', 'gpt-sovits', 'openai', 'fish-audio', 'volcengine', 'volc-plan', 'aliyun-token-plan']).default('custom'),
+  ttsModel: Schema.string().default(''),
+  ttsVoice: Schema.string().default('default'),
+  ttsFormat: Schema.string().default('wav'),
+  asrBaseUrl: Schema.string().default(''),
+  asrApiKey: Schema.string().default(''),
+  asrProvider: Schema.union(['custom', 'openai', 'fish-audio', 'volcengine', 'volc-plan', 'aliyun-token-plan']).default('custom'),
+  asrModel: Schema.string().default('whisper-large-v3-turbo'),
+  autoSend: Schema.boolean().default(true),
+  timeoutMs: Schema.number().min(3_000).max(600_000).default(120_000),
+}).default({
+  enabled: true,
+  ttsBaseUrl: '',
+  ttsApiKey: '',
+  ttsProtocol: 'gptsovits',
+  ttsProvider: 'custom',
+  ttsModel: '',
+  ttsVoice: 'default',
+  ttsFormat: 'wav',
+  asrBaseUrl: '',
+  asrApiKey: '',
+  asrProvider: 'custom',
+  asrModel: 'whisper-large-v3-turbo',
+  autoSend: true,
+  timeoutMs: 120_000,
+});
+
+const DEFAULT_CHARACTER_PROMPT = '拟人化的虎鲸少女：人类少女的面容与身型，深海蓝／宝蓝色长卷发，蓝色大眼睛、眼尾微微下垂，头顶一根呆毛；一对鲸鱼鳍造型的兽耳，身后拖着宽大的深蓝色鲸鱼尾巴；穿藏青色日系女仆裙、纯白围裙、白色蕾丝发带，领口黑色蝴蝶结，围裙裙摆绣小鲸鱼。二次元插画，柔和水彩质感。必须是正常比例的人类少女五官，不要兽头、不要怪物化、不要鱼眼。';
+
+export const DrawingConfigSchema: Schema<DrawingConfig> = Schema.object({
+  enabled: Schema.boolean().default(true),
+  baseUrl: Schema.string().default(''),
+  apiKey: Schema.string().default(''),
+  model: Schema.string().default(''),
+  size: Schema.string().default('1024x1024'),
+  protocol: Schema.union(['auto', 'images', 'chat']).default('auto'),
+  timeoutMs: Schema.number().min(3_000).max(600_000).default(300_000),
+  characterPrompt: Schema.string().default(DEFAULT_CHARACTER_PROMPT),
+  characterKeywords: Schema.array(Schema.string()).default(['蓝汐', '自拍', '头像', '女仆', '虎鲸', '本人']),
+}).default({
+  enabled: true,
+  baseUrl: '',
+  apiKey: '',
+  model: '',
+  size: '1024x1024',
+  protocol: 'auto',
+  timeoutMs: 300_000,
+  characterPrompt: DEFAULT_CHARACTER_PROMPT,
+  characterKeywords: ['蓝汐', '自拍', '头像', '女仆', '虎鲸', '本人'],
+});
+
+export const GreetingConfigSchema: Schema<GreetingConfig> = Schema.object({
+  enabled: Schema.boolean().default(true),
+  idleBaseMs: Schema.number().min(60_000).max(604_800_000).default(7_200_000),
+  jitterRatio: Schema.number().min(0).max(1).default(0.4),
+  quietStartHour: Schema.number().min(0).max(23).default(22),
+  quietEndHour: Schema.number().min(0).max(23).default(8),
+  maxPerNight: Schema.number().min(0).max(50).default(3),
+  checkIntervalMs: Schema.number().min(30_000).max(86_400_000).default(300_000),
+  tzOffsetHours: Schema.number().min(-12).max(14).default(8),
+  greetings: Schema.array(Schema.string()).default([]),
+}).default({
+  enabled: true,
+  idleBaseMs: 7_200_000,
+  jitterRatio: 0.4,
+  quietStartHour: 22,
+  quietEndHour: 8,
+  maxPerNight: 3,
+  checkIntervalMs: 300_000,
+  tzOffsetHours: 8,
+  greetings: [],
+});
 
 /** 访问控制子 Schema（独立导出：config 路由的服务端校验复用） */
 export const AccessControlSchema: Schema<AccessControlConfig> = Schema.object({
@@ -137,7 +368,12 @@ export const ConfigSchema: Schema<ImQQBotConfig> = Schema.object({
   appSecret: Schema.string().default('').description('QQ 机器人 AppSecret'),
   provider: Schema.string().description('LLM provider name'),
   model: Schema.string().description('Model name'),
+  directProvider: Schema.string().description('Direct-message model provider'),
+  directModel: Schema.string().description('Direct-message model'),
+  groupProvider: Schema.string().description('Group-chat model provider'),
+  groupModel: Schema.string().description('Group-chat model'),
   preset: Schema.string().description('Agent preset id'),
+  groupPreset: Schema.string().description('Group agent preset (default: qqbot-suite-group-safe)'),
   cwd: Schema.string().description('Agent working directory (default ~/.dsh-qqbot/workspace)'),
   requireMention: Schema.boolean().default(true).description('群聊是否需要@bot触发'),
   groupPrompt: Schema.string().description('群聊额外system prompt'),
@@ -202,4 +438,9 @@ export const ConfigSchema: Schema<ImQQBotConfig> = Schema.object({
   }).default({
     externalTurns: 'c2c',
   }).description('主动推送策略（定时任务等服务回合始终推送）'),
+  gate: GateConfigSchema,
+  meme: MemeConfigSchema,
+  voice: VoiceConfigSchema,
+  drawing: DrawingConfigSchema,
+  greeting: GreetingConfigSchema,
 });

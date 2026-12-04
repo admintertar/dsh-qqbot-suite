@@ -220,6 +220,16 @@ describe('removeCredentialsFromProfile', () => {
 });
 
 describe('updateProfileConfig', () => {
+  it('preserves secret references and existing service fields while saving other tabs', () => {
+    writeFileSync(patchPath, '- id: im-qqbot\n  config:\n    voice:\n      ttsApiKey: !!js process.env.TTS_KEY # managed outside the plugin\n      asrModel: custom\n', 'utf8');
+    expect(updateProfileConfig({ voice: { ttsVoice: 'soft' }, drawing: { size: '512x512' } }, dir, log)).toBe(true);
+    const saved = readFileSync(patchPath, 'utf8');
+    expect(saved).toContain('!!js process.env.TTS_KEY # managed outside the plugin');
+    expect(saved).toContain('asrModel: custom');
+    expect(saved).toContain('ttsVoice: soft');
+    expect(saved).toContain('size: 512x512');
+  });
+
   it('最小写入：只合并提交键，不触碰凭据字段', () => {
     writeFileSync(patchPath, SHARED_PATCH, 'utf8');
 

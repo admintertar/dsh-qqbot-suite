@@ -1,94 +1,23 @@
-<div align="center">
+# DSH QQ Bot Suite
 
-<img width="120" src="https://img.shields.io/badge/🤖-QQ_Bot-blue?style=for-the-badge" alt="QQ Bot" />
+[简体中文](./README.md)
 
-**A QQ Bot plugin for [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) (dsh), connecting DeepSeek AI assistants to QQ private and group chats.**
+`dsh-qqbot-suite` is an independently maintained QQ Bot plugin for DeepSeek Harness. It integrates and modifies public source code from Tencent's official [dsh-qqbot](https://github.com/tencent-connect/dsh-qqbot) and [dsh-qqbot-expands](https://github.com/TONG5395/dsh-qqbot-expands), bringing QQ connectivity, five unified settings tabs, group rate control, attachment approvals, private-chat greetings, memes, voice and drawing into one plugin.
 
-[![npm version](https://img.shields.io/npm/v/@tencent-connect/dsh-qqbot)](https://www.npmjs.com/package/@tencent-connect/dsh-qqbot)
-[![License](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
-[![GitHub stars](https://img.shields.io/github/stars/tencent-connect/dsh-qqbot)](https://github.com/tencent-connect/dsh-qqbot)
-[![GitHub forks](https://img.shields.io/github/forks/tencent-connect/dsh-qqbot?style=social)](https://github.com/tencent-connect/dsh-qqbot/forks?include=active)
-[![QQ Bot](https://img.shields.io/badge/QQ_Bot-API_v2-red)](https://bot.q.qq.com/wiki/)
+QQ connectivity and extension features are modified and integrated from the public source code of the two projects above. See each upstream project and its license.
 
-<br/>
+## Try the local build
 
-**[简体中文](./README.md) | English**
+Run these PowerShell commands from the repository root to add the local plugin to a separate DSH profile.
 
-Scan to join the QQ group / channel
-
-<table>
-<tr>
-<td align="center" width="50%"><img src="./assets/docs/qqgroup.jpg" height="360" alt="QQ Group QR Code" /><br /><b>QQ Developer Group</b><br /><sub>Group 1: 1032635674 · Group 2: 1056948758</sub></td>
-<td align="center" width="50%"><img src="./assets/docs/qqchannel.jpg" height="360" alt="QQ Channel QR Code" /><br /><b>QQ Developer Channel</b><br /><sub>Channel ID: 20dnumts4z</sub></td>
-</tr>
-</table>
-
-</div>
-
-## Architecture
-
-```
-QQ User → QQ WebSocket → dsh-qqbot → ctx.agents → dsh agent loop → LLM
-                                 ↑                           │
-                                 └── session/event ──────────┘
-                                       (assistant reply → QQ sendMarkdown)
+```powershell
+pnpm install --frozen-lockfile
+pnpm run build
+npx @deepseek-ai/dsh plugin --profile qqbot-suite add "$((Get-Location).Path)"
+npx @deepseek-ai/dsh web --profile qqbot-suite
 ```
 
-## Installation
-
-### Method 1: Desktop install (recommended)
-
-No command line needed — everything happens inside the app:
-
-1. **Install**: click "Plugins" in the left sidebar → "Add plugin" → enter `@tencent-connect/dsh-qqbot@latest` → install and start now
-
-<img src="./assets/docs/install.png" alt="In-app plugin install" width="560" />
-
-2. **Connect**: avatar at the bottom-left → Settings → "QQ Bots" → scan the QR code with mobile QQ
-
-<img src="./assets/docs/setting.png" alt="Settings QR binding" width="560" />
-
-Credentials are saved automatically after the scan; later launches need no re-scan.
-
-### Method 2: Manual
-
-```bash
-# Add to a profile
-npx @deepseek-ai/dsh plugin --profile qqbot add @tencent-connect/dsh-qqbot
-
-# Start
-npx @deepseek-ai/dsh --profile qqbot
-```
-
-On first launch, the plugin detects missing credentials and automatically starts the QR flow: a QR code is printed in the terminal → scan it with the QQ mobile app → credentials are saved to the profile, so subsequent launches require no re-scan.
-
-In environments without the in-app binding page (pure CLI), set `QQBOT_BIND_OPEN_BROWSER=1` to additionally open a browser QR page as a fallback.
-
-<img src="./assets/docs/qrcode.png" alt="QR code scan example" width="280" />
-
-> **Note**: Upgrade to `0.4.0` or later for browser-link scanning, which avoids QR code misalignment in some terminals.
-
-### Method 3: Local path
-
-```bash
-# Build
-cd /path/to/dsh-qqbot
-pnpm install && pnpm build
-
-# Add to a profile (local path)
-npx @deepseek-ai/dsh plugin --profile qqbot add /path/to/dsh-qqbot
-
-# Start
-export QQBOT_APPID="yourAppID" QQBOT_SECRET="yourAppSecret"
-npx @deepseek-ai/dsh --profile qqbot
-```
-
-### Method 4: --patch dev mode
-
-```bash
-export QQBOT_APPID="yourAppID" QQBOT_SECRET="yourAppSecret"
-npx @deepseek-ai/dsh web --patch /path/to/dsh-qqbot/cordis.dev.yml
-```
+Open **Settings → DSH QQ Bot Suite** and bind the account under 基本设置 (Basic). The five tabs cover Basic, Private Chat, Group Chat, Voice and Drawing. A single Save applies the form edits across tabs. Account binding and roster actions have separate controls. Voice and drawing keys show only their configured status. Leaving them blank preserves the existing keys. Previous extension settings from `settings.json` can be migrated manually.
 
 ## Configuration
 
@@ -205,47 +134,13 @@ Resolution strategy: in-process reuse → persisted resume → fresh create.
 - **Question interaction** — supports `ask_user_question` with inline keyboard buttons (mutually exclusive) or numbered replies, one question at a time with timeout
 - **Approval confirmation** — supports `approval/request` to ask for user confirmation on critical actions via allow/deny buttons
 
-## Contributing / Forking
+## Development checks
 
-Fork away — this repo is MIT licensed and happy to take changes.
-
-```bash
-# 1. Fork, then clone
-git clone https://github.com/<your-username>/dsh-qqbot.git
-cd dsh-qqbot
-
-# 2. Install dependencies and build
-pnpm install && pnpm build
-
-# 3. Dev mode (watch, rebuilds on change)
-pnpm dev
-
-# 4. Debug in a real environment via --patch
-export QQBOT_APPID="yourAppID" QQBOT_SECRET="yourAppSecret"
-npx @deepseek-ai/dsh web --patch ./cordis.dev.yml
-
-# 5. Run tests
+```sh
+pnpm run typecheck:client
 pnpm test
+pnpm run build
 ```
-
-### Where your changes should go
-
-| Type of change | Suggested path |
-|----------------|----------------|
-| Bug fixes, general improvements | PR back to upstream |
-| Private customization (custom prompts, toolsets) | Maintain your own fork, or try presets (`agent-presets`) first — no code changes needed |
-
-### Publishing your own fork
-
-- The `@tencent-connect` npm scope is protected; publish under your own scope (e.g. `@yourname/dsh-qqbot-xxx`)
-- Update the `name`, `repository`, `homepage` and `bugs` fields in `package.json`
-- Keep the MIT license and the original copyright notice
-
-## Community Forks
-
-Curious what others built on top? GitHub's fork network can filter to forks with commits ahead of upstream:
-
-**[Browse active forks](https://github.com/tencent-connect/dsh-qqbot/forks?include=active&sort=stargazers)**
 
 ## License
 

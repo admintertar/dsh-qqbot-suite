@@ -112,6 +112,7 @@ export interface DshAgentRegistry {
 /** agent-presets 服务接口（可选，部署中可能没有） */
 export interface AgentPresetsLike {
   readonly defaultId: string;
+  composedPreset?(agentCtx: Context): string | undefined;
   resolve(id?: string): Promise<{ id: string; broken?: string }>;
   mount(agentCtx: Context, id?: string): Promise<unknown>;
   /** 列出所有可用 preset */

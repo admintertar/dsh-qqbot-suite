@@ -607,6 +607,66 @@ describe('OutboundRouter: tool/result', () => {
     expect(bot.sendMarkdown).not.toHaveBeenCalled();
   });
 
+  it('标记为语音回复且发送成功时抑制同一轮的重复文字', async () => {
+    const { outbound, bot } = setup({ config: createConfig({ showToolResults: true }) });
+    const voiceCall = {
+      type: 'tool/call',
+      data: { turn: 1, step: 1, callId: 'voice-1', name: 'qq_voice_say', arguments: '{"text":"你好","reply":true}' },
+    };
+    const voiceResult = {
+      type: 'tool/result',
+      data: { turn: 1, step: 1, message: { source: { kind: 'tool', callId: 'voice-1' }, content: [{ type: 'text', text: '语音已发送' }] } },
+    };
+
+    outbound.routeSessionEvent(sid, voiceCall);
+    outbound.routeSessionEvent(sid, voiceResult);
+    outbound.routeSessionEvent(sid, {
+      type: 'assistant/message',
+      data: { turn: 1, message: { content: [{ type: 'text', text: '语音已发给你，内容是你好。' }] } },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(bot.sendMarkdown).not.toHaveBeenCalled();
+  });
+
+  it('语音发送失败时保留模型的文字回复', async () => {
+    const { outbound, bot } = setup();
+    outbound.routeSessionEvent(sid, {
+      type: 'tool/call',
+      data: { turn: 1, step: 1, callId: 'voice-fail', name: 'qq_voice_say', arguments: '{"text":"你好","reply":true}' },
+    });
+    outbound.routeSessionEvent(sid, {
+      type: 'tool/result',
+      data: { turn: 1, step: 1, message: { source: { kind: 'tool', callId: 'voice-fail' }, content: [{ type: 'text', text: '发送失败' }], isError: true } },
+    });
+    outbound.routeSessionEvent(sid, {
+      type: 'assistant/message',
+      data: { turn: 1, message: { content: [{ type: 'text', text: '语音发送失败，我用文字回复你。' }] } },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(bot.sendMarkdown).toHaveBeenCalledWith(c2cTarget, '语音发送失败，我用文字回复你。');
+  });
+
+  it('普通语音内容生成不抑制模型文字回复', async () => {
+    const { outbound, bot } = setup();
+    outbound.routeSessionEvent(sid, {
+      type: 'tool/call',
+      data: { turn: 1, step: 1, callId: 'voice-content', name: 'qq_voice_say', arguments: '{"text":"一段语音内容"}' },
+    });
+    outbound.routeSessionEvent(sid, {
+      type: 'tool/result',
+      data: { turn: 1, step: 1, message: { source: { kind: 'tool', callId: 'voice-content' }, content: [{ type: 'text', text: '语音已发送' }] } },
+    });
+    outbound.routeSessionEvent(sid, {
+      type: 'assistant/message',
+      data: { turn: 1, message: { content: [{ type: 'text', text: '已生成你要的语音内容。' }] } },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(bot.sendMarkdown).toHaveBeenCalledWith(c2cTarget, '已生成你要的语音内容。');
+  });
+
   it('工具错误始终发送（即使开关关闭）', async () => {
     const { outbound, bot } = setup();
 

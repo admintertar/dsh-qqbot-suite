@@ -22,7 +22,7 @@ import { installBindPanelStyles } from './styles.ts';
 import { wireSeats } from './seats.ts';
 import { setClientConnection } from './rpc.ts';
 
-export const name = 'im-qqbot-client';
+export const name = 'dsh-qqbot-suite-client';
 export const inject = ['slots', 'sidebarRightTabs', 'connection'];
 
 export function apply(ctx: Context): void {

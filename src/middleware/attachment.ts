@@ -5,7 +5,8 @@
  * 下载失败不阻断消息（记录告警后放行），确保附件异常不影响正常文本处理。
  */
 import type { MiddlewareContext } from '@tencent-connect/qqbot-nodejs';
-import { downloadMediaAttachments } from '../transport/attachment.ts';
+import { classifyContentType, downloadMediaAttachments, downloadMediaBytes } from '../transport/attachment.ts';
+import { asrSettings, MAX_AUDIO_BYTES, transcribe } from '../media/asr.ts';
 import type { ImQQBotConfig } from '../config.ts';
 import type { Logger, QuotedAttachment, RawAttachment } from '../types.ts';
 
@@ -14,6 +15,8 @@ export function attachmentProcessor(config: ImQQBotConfig, logger: Logger) {
     const msg = ctx.message as { attachments?: RawAttachment[] };
 
     try {
+      await transcribeVoiceAttachments(msg.attachments, config, logger, ctx.signal);
+
       // 当前消息附件
       const downloaded = await downloadMediaAttachments(msg.attachments, config.media, logger);
       ctx.state.downloadedFiles = downloaded;
@@ -38,4 +41,35 @@ export function attachmentProcessor(config: ImQQBotConfig, logger: Logger) {
 
     await next();
   };
+}
+
+async function transcribeVoiceAttachments(
+  attachments: RawAttachment[] | undefined,
+  config: ImQQBotConfig,
+  logger: Logger,
+  parent: AbortSignal,
+): Promise<void> {
+  if (!config.voice.enabled || !attachments?.length) return;
+  const settings = asrSettings(config.voice);
+  if (!settings.base || !config.media.enabled) return;
+
+  for (const attachment of attachments) {
+    if (classifyContentType(attachment.content_type) !== 'voice' || attachment.asr_refer_text?.trim()) continue;
+    const url = typeof attachment.voice_wav_url === 'string' && attachment.voice_wav_url
+      ? attachment.voice_wav_url : attachment.url;
+    if (!url) continue;
+
+    try {
+      const signal = AbortSignal.any([parent, AbortSignal.timeout(config.voice.timeoutMs)]);
+      const limit = Math.min(MAX_AUDIO_BYTES, config.media.maxMB * 1024 * 1024);
+      if (attachment.size > limit) continue;
+      const audio = await downloadMediaBytes(url, limit, signal);
+      const wav = url === attachment.voice_wav_url;
+      const mime = wav ? 'audio/wav' : attachment.content_type;
+      attachment.asr_refer_text = await transcribe(settings, new Blob([new Uint8Array(audio)], { type: mime }),
+        wav ? 'qq-voice.wav' : attachment.filename || 'qq-voice.silk', signal);
+    } catch (error) {
+      logger.warn(`im-qqbot: QQ 语音转写失败: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
 }

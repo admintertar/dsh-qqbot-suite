@@ -4,7 +4,7 @@
  * 根据插件配置组装 SDK 内置中间件链（洋葱模型）。
  * 中间件负责过滤与上下文富化；最终消息统一由 bot.on('message') 处理转发。
  */
-import type { QQBot } from '@tencent-connect/qqbot-nodejs';
+import type { Middleware, QQBot } from '@tencent-connect/qqbot-nodejs';
 import {
   errorHandler,
   messageFilter,
@@ -27,22 +27,27 @@ import { questionAnswer } from '../middleware/question-answer.ts';
 import { createMessageHandlingMiddleware } from '../middleware/message-handling.ts';
 import { getHistoryStore, historyGroupKey } from '../features/history-store.ts';
 import { messageSenderName } from '../shared/message-sender-name.ts';
+import { groupGate, matchesExtraBotId } from '../features/group-gate.ts';
 
 export function setupMiddlewares(
   bot: QQBot,
   config: ImQQBotConfig,
   manager: SessionManager,
   logger: Logger,
-): void {
+): () => void {
   // 1. 错误兜底（最外层洋葱皮）
   bot.use(errorHandler());
 
   // 2. 消息过滤：bot 回声 + 消息去重
   bot.use(messageFilter({ skipSelfEcho: false }));
 
-  const mention = mentionGate({ requireMentionInGroup: config.requireMention });
+  const mentionOptions = {
+    requireMentionInGroup: config.requireMention,
+    isImplicitMention: (ctx: Parameters<Middleware>[0]) => matchesExtraBotId(ctx, config.gate.botIds),
+  };
+  const mention = mentionGate(mentionOptions);
   const limit = rateLimiter();
-
+  const gate = groupGate(config.gate, logger);
   // 有效网页邀请是加白入口，必须先于访问控制；普通消息仍走下方策略。
   bot.use(async (ctx, next) => {
     const service = manager.accountAccess;
@@ -68,14 +73,25 @@ export function setupMiddlewares(
   });
 
   // 3. 访问控制（空名单 = 拒绝所有人，fail-closed）
-  bot.use((ctx, next) => {
+  const mentionWithBacklog: Middleware = async (ctx, next) => {
+    await mentionGate({ ...mentionOptions, passthrough: true })(ctx, async () => {
+      gate.captureUnmentioned(ctx);
+      await next();
+    });
+  };
+  const admit: Middleware = (ctx, next) => {
     const access = manager.accountAccess?.currentAccess() ?? config.access;
     return accessPolicy({
       c2c: { mode: access.c2cMode, allow: access.c2cAllow },
       group: { mode: access.groupMode, allow: access.groupAllow },
       onBlock: (_ctx, reason) => { if (config.debug) logger.debug('Access blocked: ' + reason); },
     })(ctx, next);
-  });
+  };
+  bot.use(admit);
+  bot.use(mentionWithBacklog);
+  bot.use(gate.approval);
+  // An administrator can approve a message after this group's access has changed.
+  bot.use((ctx, next) => ctx.state.attachmentApproved ? admit(ctx, next) : next());
 
   // 4. 群历史缓冲 — 放在门控之前，确保所有消息（含未 @bot）都计入上下文
   //    store 走共享单例（getHistoryStore），groupKey 带 appId 前缀，供回复后清空
@@ -85,13 +101,16 @@ export function setupMiddlewares(
     recordOnSkip: true,
     groupKey: (ctx) => {
       const gid = ctx.message.groupOpenid;
-      if (ctx.message.kind !== 'group' || !gid) return undefined;
+      if (ctx.message.kind !== 'group' || !gid || config.historyLimit <= 0) return undefined;
+  if (!config.requireMention) return undefined;
       return historyGroupKey(config.appId, gid);
     },
   }));
 
-  // 5. 群聊 @bot 门控
-  bot.use(mention);
+  bot.use(async (ctx, next) => {
+    if (ctx.state.mention?.shouldAnswer === false) return ctx.stop('mention-gate:no_mention');
+    await next();
+  });
 
   // 6. 内容清洗（去 @marker、表情标签、多余空白）
   bot.use(contentSanitizer({
@@ -121,6 +140,8 @@ export function setupMiddlewares(
   });
   // 8.5. 待答问题截获（在 concurrencyGuard 之前，答案消息不排队直接作答）
   bot.use(questionAnswer(manager));
+  bot.use(gate.chatter);
+  bot.use((ctx, next) => ctx.state.gateHistory ? admit(ctx, next) : next());
 
   // 9. 消息处理方式：排队（同 peer 串行 + 忙时缓冲合并）／插话（不串行直通）
   //    斜杠命令与待答问题在上方，不受影响。插话模式不挂守卫，消息直接抵达
@@ -146,4 +167,6 @@ export function setupMiddlewares(
     includeQuote: true,
     includeSender: true,
   }));
+
+  return gate.dispose;
 }

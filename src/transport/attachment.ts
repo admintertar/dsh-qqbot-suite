@@ -13,6 +13,7 @@ import * as dns from 'node:dns';
 import type { Logger, RawAttachment } from '../types.ts';
 import type { MediaConfig } from '../config.ts';
 import { MEDIA_ROOT } from '../media/media-cleaner.ts';
+import { readLimited } from '../media/service-http.ts';
 
 /** 默认富媒体下载大小上限（MB），可被 media.maxMB 覆盖 */
 const DEFAULT_MAX_MB = 200;
@@ -157,21 +158,17 @@ async function assertSafeHostname(hostname: string): Promise<void> {
 }
 
 /** 安全下载：仅 HTTPS + SSRF 防护 + 大小上限 + 超时，返回字节 Buffer（不落盘） */
-async function download(url: string, maxBytes: number): Promise<Buffer> {
+export async function downloadMediaBytes(url: string, maxBytes: number, signal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS), request: (url: string, options: RequestInit) => Promise<Response> = fetch): Promise<Buffer> {
   const parsed = new URL(normalizeUrl(url));
   if (parsed.protocol !== 'https:') {
     throw new Error(`Only HTTPS allowed: ${parsed.protocol}`);
   }
   await assertSafeHostname(parsed.hostname);
 
-  const resp = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+  const resp = await request(parsed.href, { signal, redirect: 'error' });
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
 
-  const buf = Buffer.from(await resp.arrayBuffer());
-  if (buf.length > maxBytes) {
-    throw new Error(`Download exceeds ${Math.floor(maxBytes / 1024 / 1024)}MB`);
-  }
-  return buf;
+  return readLimited(resp, maxBytes);
 }
 
 /**
@@ -208,7 +205,7 @@ export async function downloadMediaAttachments(
 
     let buf: Buffer;
     try {
-      buf = await download(att.url, maxBytes);
+      buf = await downloadMediaBytes(att.url, maxBytes);
     } catch (err) {
       logger.warn(`im-qqbot: download failed: ${att.filename} — ${err instanceof Error ? err.message : String(err)}`);
       continue; // 下载失败不加入结果，由 buildDynamicCtx 回退为描述

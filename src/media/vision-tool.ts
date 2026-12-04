@@ -1,3 +1,4 @@
+import { suiteTool } from './suite-tools.ts';
 /**
  * 内置 qqbot_describe_image 视觉工具。
  *
@@ -336,6 +337,6 @@ export function registerDescribeImageTool(ctx: Context, vision: VisionConfig, lo
     },
   };
 
-  tools.register(definition);
+  tools.register(suiteTool(definition));
   logger.info(`im-qqbot: qqbot_describe_image 工具已注册 (provider=${vision.provider} model=${vision.model})`);
 }

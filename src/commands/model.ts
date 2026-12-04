@@ -41,10 +41,15 @@ export function modelCommand({ manager, config }: CommandDeps): CategorizedComma
           }
         }
 
-        lines.push('', '手动指定: `/model provider/model`');
+        lines.push('', '手动指定: `/model provider/model`，恢复范围默认模型: `/model reset`');
 
         await sendMarkdownChunked(cmdCtx, lines.join('\n'), config.textChunkLimit);
         return { kind: 'noop' as const };
+      }
+
+      if (args === 'reset' || args === 'default') {
+        await manager.clearModelOverride(scope, peerId);
+        return '已恢复跟随当前聊天范围的默认模型。';
       }
 
       // 解析 provider/model 格式

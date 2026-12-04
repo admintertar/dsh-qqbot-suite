@@ -94,6 +94,7 @@ describe('resolveAgentCwd（agent 工作目录单一事实源）', () => {
   });
 
   it('显式配置 → 原样使用', () => {
-    expect(resolveAgentCwd('/opt/my-workspace')).toBe('/opt/my-workspace');
+    const absolute = resolve('my-workspace');
+    expect(resolveAgentCwd(absolute)).toBe(absolute);
   });
 });

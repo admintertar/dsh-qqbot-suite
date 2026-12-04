@@ -2,13 +2,17 @@
 
 > [简体中文](./CHANGELOG.md)
 
-This file records significant dsh-qqbot updates from a product perspective, focusing on user-visible changes.
+This file records significant dsh-qqbot-suite updates from a product perspective, focusing on user-visible changes.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+This project is independently maintained and modifies and integrates public source code from Tencent's official dsh-qqbot and TONG5395/dsh-qqbot-expands.
+
 ### New Features
+
+- **QQ Bot Suite settings** combine both plugins’ configuration in five tabs with a shared save action.
 
 - **Editable working directory in settings**: "Agent working directory" can now be edited directly in settings, accepting an absolute path or one starting with `~`; leave it blank to use the default directory.
 - **Switchable message handling mode**: a new message handling mode dropdown in settings defaults to **queue** (new messages are handled after the current task finishes); switch to **interrupt** to have new messages injected into the running task immediately instead of queuing.

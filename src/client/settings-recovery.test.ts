@@ -26,6 +26,7 @@ const active = vi.hoisted(() => ({
 vi.mock('react', async (importOriginal) => ({
   ...await importOriginal<typeof import('react')>(),
   useState: (initial: unknown) => active.hooks!.useState(initial),
+  useId: () => 'settings-form-fixture',
   useRef: (initial: unknown) => active.hooks!.useRef(initial),
   useCallback: (callback: unknown, deps: Dependencies) => active.hooks!.useCallback(callback, deps),
   useEffect: (effect: Effect, deps: Dependencies) => active.hooks!.useEffect(effect, deps),
@@ -143,8 +144,7 @@ describe('QQ settings recovery', () => {
   it('gives configuration and its nested lists a new identity on bound account changes', () => {
     const panel = (appId: string) => {
       active.bind = { state: { phase: 'bound', appId }, gone: false, error: null };
-      const view = QQBotView() as ReactElement<{ children: ReactElement[] }>;
-      return view.props.children[1]!;
+      return QQBotView() as ReactElement;
     };
     const first = panel('account-a');
     const second = panel('account-b');
@@ -220,11 +220,12 @@ describe('QQ settings recovery', () => {
     mode('斜杠命令').onChange!('disabled');
     save();
     await vi.advanceTimersByTimeAsync(3000);
-    mode('群聊').onChange!('disabled');
+    find(render(), props => props.id === 'imqq-tab-group')!.props.onClick!();
+    mode('群聊访问').onChange!('disabled');
     refresh();
     render();
     await vi.advanceTimersByTimeAsync(0);
-    expect(mode('群聊').value).toBe('disabled');
+    expect(mode('群聊访问').value).toBe('disabled');
 
     save();
     await vi.advanceTimersByTimeAsync(0);
@@ -273,6 +274,92 @@ describe('QQ settings recovery', () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(writes[0]).toMatchObject({ expectedAppId: 'bot', provider: 'openai', model: 'gpt-4o' });
+  });
+
+  it('saves independent TTS and ASR presets from the voice tab', async () => {
+    vi.useFakeTimers();
+    const writes: Record<string, unknown>[] = [];
+    let config: ConfigWire = {};
+    rpcBus.dispatch = async (_endpoint, method, payload) => {
+      if (method === CONFIG_METHODS.configSet) {
+        writes.push(payload);
+        config = { ...config, ...payload };
+      }
+      return { config };
+    };
+    const render = mount(() => ConfigPanel());
+    render();
+    await vi.advanceTimersByTimeAsync(0);
+    find(render(), p => p.id === 'imqq-tab-voice')!.props.onClick!();
+    const select = (label: string, value: string) => find(render(), p => p.label === label)!.props.onChange!(value);
+    select('合成供应商', 'aliyun-token-plan');
+    select('识别供应商', 'fish-audio');
+    find(render(), p => !!p.onSubmit)!.props.onSubmit!({ preventDefault() {} });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.voice).toMatchObject({ ttsProvider: 'aliyun-token-plan', ttsProtocol: 'aliyun-token-plan',
+      ttsModel: 'qwen-audio-3.0-tts-plus', ttsVoice: 'longanhuan_v3.6', asrProvider: 'fish-audio', asrModel: 'transcribe-1' });
+  });
+
+  it('saves drawing supplier presets using only fields supported by the drawing schema', async () => {
+    vi.useFakeTimers();
+    const writes: Record<string, unknown>[] = [];
+    let config: ConfigWire = {};
+    rpcBus.dispatch = async (_endpoint, method, payload) => {
+      if (method === CONFIG_METHODS.configSet) {
+        writes.push(payload);
+        config = { ...config, ...payload };
+      }
+      return { config };
+    };
+    const render = mount(() => ConfigPanel());
+    render();
+    await vi.advanceTimersByTimeAsync(0);
+    find(render(), p => p.id === 'imqq-tab-drawing')!.props.onClick!();
+    find(render(), p => p.label === '绘画供应商')!.props.onChange!('pipi');
+    find(render(), p => p.label === 'API 密钥')!.props.onChange!('drawing-key');
+    find(render(), p => !!p.onSubmit)!.props.onSubmit!({ preventDefault() {} });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.drawing).toMatchObject({ baseUrl: 'https://img.pipiwangcom.com/api/v1', model: 'image-1', protocol: 'images', apiKey: 'drawing-key' });
+    expect(writes[0]?.drawing).not.toHaveProperty('provider');
+  });
+
+  it('keeps edits across all five settings tabs and saves them together', async () => {
+    vi.useFakeTimers();
+    const writes: Record<string, unknown>[] = [];
+    let config: ConfigWire = {};
+    rpcBus.dispatch = async (_endpoint, method, payload) => {
+      if (method === CONFIG_METHODS.configGet) return { config };
+      writes.push(payload);
+      config = { ...config, ...payload };
+      return { ok: true };
+    };
+    const render = mount(() => ConfigPanel({ bindPhase: 'waiting' }));
+    render();
+    await vi.advanceTimersByTimeAsync(0);
+    const tabs = find(render(), props => props.id === 'imqq-tab-basic');
+    expect(tabs?.props.children).toBe('基本设置');
+    const tab = (id: string) => find(render(), p => p.id === `imqq-tab-${id}`)!.props.onClick!();
+    const field = (label: string) => find(render(), p => p.label === label);
+    field('Agent 工作目录')!.props.onChange!('~/suite');
+    tab('private');
+    field('问候语')!.props.onChange!('你好\n晚安');
+    tab('group');
+    expect(field('问候语')).toBeUndefined();
+    field('群聊补充提示词')!.props.onChange!('回答群成员');
+    tab('voice');
+    field('音色')!.props.onChange!('new-voice');
+    tab('drawing');
+    field('默认图片尺寸')!.props.onChange!('768x768');
+    tab('private');
+    expect(field('问候语')?.props.value).toBe('你好\n晚安');
+    expect(writes).toEqual([]);
+    find(render(), p => !!p.onSubmit)!.props.onSubmit!({ preventDefault() {} });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({ cwd: '~/suite', greeting: { greetings: ['你好', '晚安'] }, groupPrompt: '回答群成员', voice: { ttsVoice: 'new-voice' }, drawing: { size: '768x768' } });
+    expect(writes[0]).not.toHaveProperty('access');
   });
 
   it('keeps a valid code usable through a missing endpoint and stops on a confirmed end', async () => {

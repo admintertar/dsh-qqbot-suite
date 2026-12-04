@@ -8,7 +8,8 @@
  *
  * 优先级（从高到低）：
  *   per-peer 偏好（~/.dsh-qqbot/model-prefs.json）
- *   > config 显式指定（cordis.yml 的 provider/model）
+ *   > 范围模型（私聊/群聊）
+ *   > 基本设置模型（cordis.yml 的 provider/model）
  *   > settings.yaml 的 agent-default-model（只读，作为默认兜底）
  *   > 宿主 agentDefaultModel 服务
  */
@@ -50,10 +51,10 @@ export class ModelResolver {
   /**
    * 获取指定 sessionKey 的有效模型路由（create 用）
    *
-   * 优先级：per-peer 偏好 > config 显式指定 > settings.yaml > 宿主服务
+   * 优先级：per-peer 偏好 > 范围模型 > 基本设置模型 > settings.yaml > 宿主服务
    */
-  getEffectiveRoute(sessionKey: string): ModelRoute | undefined {
-    return this.prefs.getOverride(sessionKey) ?? this.resolveDefault();
+  getEffectiveRoute(sessionKey: string, scope: 'c2c' | 'group'): ModelRoute {
+    return this.prefs.getOverride(sessionKey) ?? this.resolveRange(scope) ?? this.resolveDefault();
   }
 
   /**
@@ -66,15 +67,8 @@ export class ModelResolver {
    * "prompt variable {{model}} has no value for this assembly"。
    * 因此兜底到默认链，确保 agent.options.model 始终有值。
    */
-  getResumeRoute(sessionKey: string): ModelRoute | undefined {
-    const override = this.prefs.getOverride(sessionKey);
-    if (override) return override;
-
-    if (this.config.provider && this.config.model) {
-      return { provider: this.config.provider, model: this.config.model };
-    }
-
-    return this.resolveDefault();
+  getResumeRoute(sessionKey: string, scope: 'c2c' | 'group'): ModelRoute {
+    return this.getEffectiveRoute(sessionKey, scope);
   }
 
   /**
@@ -156,13 +150,14 @@ export class ModelResolver {
       return { provider: this.config.provider, model: this.config.model };
     }
 
-    const fromSettings = this.settings.readDefaultRoute();
-    if (fromSettings) return fromSettings;
+    const fallback = this.settings.readDefaultRoute() ?? this.readFromHost() ?? { provider: 'deepseek-official', model: 'deepseek-v4-flash' };
+    return this.config.model ? { provider: fallback.provider, model: this.config.model } : fallback;
+  }
 
-    const fromHost = this.readFromHost();
-    if (fromHost) return fromHost;
-
-    return { provider: 'deepseek-official', model: 'deepseek-v4-flash' };
+  private resolveRange(scope: 'c2c' | 'group'): ModelRoute | undefined {
+    const provider = scope === 'group' ? this.config.groupProvider : this.config.directProvider;
+    const model = scope === 'group' ? this.config.groupModel : this.config.directModel;
+    return model ? { provider: provider || this.resolveDefault().provider, model } : undefined;
   }
 
   /**

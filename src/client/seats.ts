@@ -17,7 +17,7 @@ const TAB_KIND = 'qqbot-bind';
 /** 席位注册 key（Tab 类型 id，席位按其分发；只需全局唯一，与包名解耦） */
 const TAB_ID = 'im-qqbot/bind';
 /** 本插件包名（插件详情页按其匹配来源包，只在对应详情页渲染操作按钮） */
-const PACKAGE_NAME = '@tencent-connect/dsh-qqbot';
+const PACKAGE_NAME = 'dsh-qqbot-suite';
 /** 主面板 id（layout.selectPanel 导航目标；keyed main 席位按其分发） */
 const IM_MAIN_PANEL_ID = 'im-qqbot';
 
@@ -33,7 +33,7 @@ export function wireSeats(ctx: Context, dispose: Disposer): void {
 
   // 1. 设置页「QQ Bot」栏目（主展示位：注册即展示，无时序依赖）
   dispose.add(slots.inject('settings.section', () => slots.register(
-    { name: 'settings.section', id: 'qqbot', order: 7, label: 'QQ 机器人' },
+    { name: 'settings.section', id: 'qqbot', order: 7, label: 'DSH QQ Bot Suite' },
     QQBotView,
   )));
   // 1.5 设置页导航图标（0.2.2 新席位；旧宿主缺失仅失去图标，栏目不受影响）
@@ -84,7 +84,7 @@ export function wireSeats(ctx: Context, dispose: Disposer): void {
     const stopSidebar = pageSlots.inject('sidebar.panellist', () => pageSlots.register(
       {
         name: 'sidebar.panellist', id: IM_MAIN_PANEL_ID,
-        order: 10, label: 'QQ 机器人',
+        order: 10, label: 'DSH QQ Bot Suite',
       },
       QqBotSidebarIcon,
     ));

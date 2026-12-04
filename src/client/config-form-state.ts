@@ -1,16 +1,49 @@
 import { MESSAGE_HANDLING_MODES, type MessageHandlingMode } from '../shared/message-handling-mode.ts';
 
-/** Editable QQ settings and field-level draft reconciliation. */
-export interface AccessControlWire {
-  c2cMode: 'open' | 'allowlist' | 'disabled';
-  c2cAllow: string[];
-  commandMode?: 'open' | 'allowlist' | 'disabled';
-  groupMode: 'open' | 'allowlist' | 'disabled';
-  groupAllow: string[];
+import type { AccessControlConfig, GateConfig, MemeConfig, VoiceConfig, DrawingConfig, GreetingConfig, MediaConfig, VisionConfig, SendFileConfig } from '../config.ts';
+
+export type AccessControlWire = AccessControlConfig;
+export type GateConfigWire = GateConfig;
+export type MemeConfigWire = MemeConfig;
+export type GreetingConfigWire = GreetingConfig;
+type MediaConfigWire = MediaConfig;
+type VisionConfigWire = VisionConfig;
+type SendFileConfigWire = SendFileConfig;
+
+/** Keys are write-only. Reads carry a flag indicating whether a profile key exists. */
+export interface VoiceConfigWire extends Omit<VoiceConfig, 'ttsApiKey' | 'asrApiKey'> {
+  ttsApiKey?: string;
+  ttsApiKeyConfigured?: boolean;
+  asrApiKey?: string;
+  asrApiKeyConfigured?: boolean;
 }
 
+export interface DrawingConfigWire extends Omit<DrawingConfig, 'apiKey'> {
+  apiKey?: string;
+  apiKeyConfigured?: boolean;
+}
+
+/** Optional because stored drafts written before the extended settings existed must remain loadable. */
+interface OptionalObjectConfigs {
+  gate?: GateConfigWire;
+  meme?: MemeConfigWire;
+  voice?: VoiceConfigWire;
+  drawing?: DrawingConfigWire;
+  greeting?: GreetingConfigWire;
+  media?: MediaConfigWire;
+  vision?: VisionConfigWire;
+  sendFile?: SendFileConfigWire;
+  proactiveDelivery?: { externalTurns: 'off' | 'c2c' | 'all' };
+}
+
+/** Settings that are persisted as one object and must merge field by field on a concurrent refresh. */
+const OBJECT_EDITABLE_KEYS = new Set<keyof ConfigWire>([
+  'gate', 'meme', 'voice', 'drawing', 'greeting',
+  'media', 'vision', 'sendFile', 'proactiveDelivery',
+]);
+
 /** Credential secrets are never included in the browser settings response. */
-export interface ConfigWire {
+export interface ConfigWire extends OptionalObjectConfigs {
   accessRevision?: string;
   appId?: string;
   requireMention?: boolean;
@@ -20,15 +53,28 @@ export interface ConfigWire {
   provider?: string;
   model?: string;
   preset?: string;
+  groupPreset?: string;
+  directProvider?: string;
+  directModel?: string;
+  groupProvider?: string;
+  groupModel?: string;
   groupPrompt?: string;
   directPrompt?: string;
   messageHandlingMode?: MessageHandlingMode;
   access?: AccessControlWire;
   cwd?: string;
+  textChunkLimit?: number;
+  sessionIdleTimeout?: number;
+  maxQueue?: number;
+  processingTimeoutMs?: number;
+  askTimeoutMs?: number;
+  historyLimit?: number;
 }
 
 const EDITABLE_KEYS = ['access', 'requireMention', 'streaming', 'showToolResults', 'debug',
-  'provider', 'model', 'preset', 'groupPrompt', 'directPrompt', 'messageHandlingMode', 'cwd'] as const;
+  'provider', 'model', 'preset', 'groupPreset', 'directProvider', 'directModel', 'groupProvider', 'groupModel', 'groupPrompt', 'directPrompt', 'messageHandlingMode', 'cwd',
+  'gate', 'meme', 'voice', 'drawing', 'greeting', 'textChunkLimit', 'sessionIdleTimeout', 'maxQueue',
+  'processingTimeoutMs', 'askTimeoutMs', 'historyLimit', 'media', 'vision', 'sendFile', 'proactiveDelivery'] as const;
 const ACCESS_KEYS = ['c2cMode', 'c2cAllow', 'groupMode', 'groupAllow', 'commandMode'] as const;
 
 export const DEFAULT_ACCESS: AccessControlWire = {
@@ -41,21 +87,35 @@ function equal(a: unknown, b: unknown): boolean {
 
 /** Preserve raw textarea lines while editing; normalize only the submitted snapshot. */
 export function normalizeConfig(form: ConfigWire): ConfigWire {
-  // 服务端保存前会去掉 cwd 首尾空白，这里同样处理，保证保存后的回读结果能与提交值对上。
-  const normalized: ConfigWire = form.cwd === undefined ? { ...form } : { ...form, cwd: form.cwd.trim() };
-  if (form.access === undefined) return normalized;
-  const lines = (values: string[]): string[] => [...new Set(values.map((value) => value.trim()).filter(Boolean))];
-  return {
-    ...normalized,
-    access: { ...form.access, c2cAllow: lines(form.access.c2cAllow), groupAllow: lines(form.access.groupAllow) },
-  };
+  const out = { ...form };
+  const lines = (items: string[]) => items.map(item => item.trim()).filter(Boolean);
+  if (form.cwd !== undefined) out.cwd = form.cwd.trim();
+  if (form.access) out.access = { ...form.access, c2cAllow: [...new Set(lines(form.access.c2cAllow))], groupAllow: [...new Set(lines(form.access.groupAllow))] };
+  if (form.gate) out.gate = { ...form.gate, botIds: lines(form.gate.botIds), files: { ...form.gate.files,
+    adminOpenids: lines(form.gate.files.adminOpenids), approvalKeywords: lines(form.gate.files.approvalKeywords) } };
+  if (form.greeting) out.greeting = { ...form.greeting, greetings: lines(form.greeting.greetings) };
+  if (form.drawing) out.drawing = { ...form.drawing, characterKeywords: lines(form.drawing.characterKeywords) };
+  if (form.sendFile) out.sendFile = { ...form.sendFile, extraRoots: lines(form.sendFile.extraRoots) };
+  return out;
 }
 
 /** Build the writable difference; account and unrecognized response fields are never submitted. */
 export function configPatch(baseline: ConfigWire, form: ConfigWire): Partial<ConfigWire> {
   const changed: Partial<ConfigWire> = {};
   for (const key of EDITABLE_KEYS) {
-    if (!equal(form[key], baseline[key])) Object.assign(changed, { [key]: form[key] });
+    if (key === 'voice' && form.voice !== undefined) {
+      const { ttsApiKeyConfigured: _tts, asrApiKeyConfigured: _asr, ...voice } = form.voice;
+      const { ttsApiKeyConfigured: _baseTts, asrApiKeyConfigured: _baseAsr, ...baseVoice } = baseline.voice ?? {};
+      if (!equal(voice, baseVoice)) {
+        Object.assign(changed, { voice });
+      }
+    } else if (key === 'drawing' && form.drawing !== undefined) {
+      const { apiKeyConfigured: _apiKey, ...drawing } = form.drawing;
+      const { apiKeyConfigured: _baseApiKey, ...baseDrawing } = baseline.drawing ?? {};
+      if (!equal(drawing, baseDrawing)) {
+        Object.assign(changed, { drawing });
+      }
+    } else if (!equal(form[key], baseline[key])) Object.assign(changed, { [key]: form[key] });
   }
   return changed;
 }
@@ -89,7 +149,9 @@ export function parseModelRef(ref: string): { provider: string; model: string } 
 export function rebaseConfig(baseline: ConfigWire, form: ConfigWire, incoming: ConfigWire): ConfigWire {
   const rebased = { ...incoming };
   for (const key of EDITABLE_KEYS) {
-    if (key !== 'access' && !equal(form[key], baseline[key])) Object.assign(rebased, { [key]: form[key] });
+    if (key !== 'access' && !OBJECT_EDITABLE_KEYS.has(key) && !equal(form[key], baseline[key])) {
+      Object.assign(rebased, { [key]: form[key] });
+    }
   }
   if (form.access !== undefined && !equal(form.access, baseline.access)) {
     const access = { ...(incoming.access ?? DEFAULT_ACCESS) };
@@ -98,7 +160,29 @@ export function rebaseConfig(baseline: ConfigWire, form: ConfigWire, incoming: C
     }
     rebased.access = access;
   }
+  for (const key of EDITABLE_KEYS) {
+    if (OBJECT_EDITABLE_KEYS.has(key)) {
+      const currentValue = form[key];
+      const oldValue = baseline[key];
+      if (currentValue === undefined || equal(currentValue, oldValue)) continue;
+      Object.assign(rebased, { [key]: rebaseObject(oldValue, currentValue, incoming[key]) });
+    }
+  }
   return rebased;
+}
+
+function rebaseObject(baseline: unknown, form: unknown, incoming: unknown): unknown {
+  if (baseline === null || form === null || incoming === null
+    || typeof baseline !== 'object' || typeof form !== 'object' || typeof incoming !== 'object'
+    || Array.isArray(baseline) || Array.isArray(form) || Array.isArray(incoming)) return form;
+  const result = { ...incoming as Record<string, unknown> };
+  const original = baseline as Record<string, unknown>;
+  const edited = form as Record<string, unknown>;
+  for (const [key, value] of Object.entries(edited)) {
+    if (equal(value, original[key])) continue;
+    result[key] = key in original && key in result ? rebaseObject(original[key], value, result[key]) : value;
+  }
+  return result;
 }
 
 /** A saved draft contains only the settings edited by this tab, never credentials. */
@@ -114,7 +198,16 @@ export function configDraft(baseline: ConfigWire, form: ConfigWire): ConfigDraft
     if (source.appId !== undefined) value.appId = source.appId;
     if (source.accessRevision !== undefined) value.accessRevision = source.accessRevision;
     for (const key of EDITABLE_KEYS) {
-      if (source[key] !== undefined) Object.assign(value, { [key]: source[key] });
+      if (source[key] === undefined) continue;
+      if (key !== 'voice' && key !== 'drawing') Object.assign(value, { [key]: source[key] });
+    }
+    if (source.voice !== undefined) {
+      const { ttsApiKey: _tts, asrApiKey: _asr, ...voice } = source.voice;
+      value.voice = voice;
+    }
+    if (source.drawing !== undefined) {
+      const { apiKey: _apiKey, ...drawing } = source.drawing;
+      value.drawing = drawing;
     }
     return value;
   };
@@ -126,11 +219,17 @@ export function parseConfigDraft(value: unknown): ConfigDraft | undefined {
   const validConfig = (candidate: unknown): candidate is ConfigWire => {
     if (candidate === null || typeof candidate !== 'object') return false;
     const fields = candidate as Record<string, unknown>;
-    for (const key of ['appId', 'accessRevision', 'provider', 'model', 'preset', 'groupPrompt', 'directPrompt', 'cwd']) {
+    for (const key of ['appId', 'accessRevision', 'provider', 'model', 'preset', 'groupPreset', 'directProvider', 'directModel', 'groupProvider', 'groupModel', 'groupPrompt', 'directPrompt', 'cwd']) {
       if (fields[key] !== undefined && typeof fields[key] !== 'string') return false;
     }
     for (const key of ['requireMention', 'streaming', 'showToolResults', 'debug']) {
       if (fields[key] !== undefined && typeof fields[key] !== 'boolean') return false;
+    }
+    for (const key of ['gate', 'meme', 'voice', 'drawing', 'greeting', 'media', 'vision', 'sendFile', 'proactiveDelivery']) {
+      if (fields[key] !== undefined && (fields[key] === null || typeof fields[key] !== 'object' || Array.isArray(fields[key]))) return false;
+    }
+    for (const key of ['textChunkLimit', 'sessionIdleTimeout', 'maxQueue', 'processingTimeoutMs', 'askTimeoutMs', 'historyLimit']) {
+      if (fields[key] !== undefined && typeof fields[key] !== 'number') return false;
     }
     if (fields.messageHandlingMode !== undefined
       && !MESSAGE_HANDLING_MODES.includes(String(fields.messageHandlingMode) as MessageHandlingMode)) return false;
