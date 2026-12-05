@@ -1,6 +1,6 @@
 import { mediaFetch } from './system-proxy.ts';
-import { drawingPresets } from '../shared/drawing-providers.ts';
-import { drawingProviderFor } from '../shared/drawing-providers.ts';
+import { createUserMessage } from '@deepseek-ai/dsh-llm';
+import { drawingPresets, drawingProviderFor } from '../shared/drawing-providers.ts';
 import { suiteTool } from './suite-tools.ts';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -16,8 +16,23 @@ import { sendMediaFile, type MediaSenderLike } from './send-media.ts';
 import type { ReplyTarget } from '../types.ts';
 import type { Logger } from '../types.ts';
 
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    'plugin:dsh-im-qqbot': { kind: 'plugin:dsh-im-qqbot' };
+  }
+}
+
 interface ToolRegistry {
   register(definition: unknown): unknown;
+}
+
+interface AgentLike {
+  readonly id: string;
+  followup(message: unknown): void;
+}
+
+interface AgentRegistryLike {
+  get(id: string): AgentLike | undefined;
 }
 
 interface DrawingArguments {
@@ -148,7 +163,6 @@ export function registerDrawingTool(
   tasks?: MediaTaskQueue,
   mediaSender?: MediaSenderLike,
   targetForAgent?: (agent: unknown) => ReplyTarget | undefined,
-  notifyFailure?: (target: ReplyTarget, text: string) => Promise<void>,
 ): void {
   if (!config.enabled) return;
   const provider = drawingProviderFor(config.baseUrl);
@@ -170,7 +184,7 @@ export function registerDrawingTool(
   const definition = {
     name: 'qqbot_draw_image',
     timeoutMs: config.timeoutMs + 5000,
-    description: '使用配置的绘图服务生成图片并在后台发送到当前 QQ 会话。',
+    description: '使用配置的绘图服务生成图片并在后台发送到当前 QQ 会话。任务失败时，错误会返回主会话，由主会话结合原请求判断是否重试。',
     parameters: {
       type: 'object',
       properties: {
@@ -205,7 +219,8 @@ export function registerDrawingTool(
       const args = rawArgs as DrawingArguments;
       if (typeof args.prompt !== 'string' || args.prompt.trim() === '') throw new Error('qqbot_draw_image: prompt 必填。');
       if (!tasks || !mediaSender) throw new Error('绘图后台任务服务尚未就绪。');
-      const target = targetForAgent?.(exec.agent);
+      const agent = exec.agent as AgentLike | undefined;
+      const target = targetForAgent?.(agent);
       if (!target) throw new Error('无法确定绘图结果的 QQ 发送目标。');
       const prompt = args.prompt.trim();
       const useCharacter = typeof args.character === 'boolean'
@@ -254,7 +269,23 @@ export function registerDrawingTool(
         logger.info(`im-qqbot: 绘图已发送到 ${target.scope}:${target.targetId}`);
       }, async (id, _label, error) => {
         const message = error instanceof Error ? error.message : String(error);
-        await notifyFailure?.(target, `绘图任务 ${id} 失败：${message}`);
+        try {
+          const agents = ctx.get('agents') as AgentRegistryLike | undefined;
+          const currentAgent = agent ? agents?.get(agent.id) : undefined;
+          if (!currentAgent) {
+            logger.warn(`im-qqbot: 绘图失败时主会话已不可用 ${id}: ${message}`);
+            return;
+          }
+          currentAgent.followup(createUserMessage({
+            content: [{
+              type: 'text',
+              text: `后台绘图任务 ${id} 未能成功完成。错误信息：${message}\n请结合原绘图请求判断是否值得重试；如果重试，请等待结果并向用户说明最终状态，否则请向用户解释失败原因。`,
+            }],
+            source: { kind: 'plugin:dsh-im-qqbot' },
+          }));
+        } catch (followupError) {
+          logger.warn(`im-qqbot: 绘图失败结果未能返回主会话 ${id}: ${followupError instanceof Error ? followupError.message : String(followupError)}`);
+        }
       });
       return { taskId };
     },

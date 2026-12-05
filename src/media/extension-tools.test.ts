@@ -19,7 +19,7 @@ function tempDirectory(): string {
   return directory;
 }
 
-function serviceContext() {
+function serviceContext(agents?: { get(id: string): { id: string; followup(message: unknown): void } | undefined }) {
   const definitions = new Map<string, {
     execute?: (args: unknown, exec: { signal: AbortSignal; agent?: unknown }) => Promise<Record<string, unknown>>;
   }>();
@@ -33,7 +33,7 @@ function serviceContext() {
     execute,
   };
   return {
-    ctx: { get: (name: string) => name === 'tools' ? tools : undefined } as unknown as Context,
+    ctx: { get: (name: string) => name === 'tools' ? tools : name === 'agents' ? agents : undefined } as unknown as Context,
     definitions,
     execute,
   };
@@ -87,7 +87,7 @@ describe('extension media tools', () => {
     const service = serviceContext();
     const runtime = mediaRuntime();
 
-    modules.drawing.registerDrawingTool(service.ctx, config.drawing, logger, runtime.tasks, runtime.mediaSender, runtime.targetForAgent, runtime.notifyFailure);
+    modules.drawing.registerDrawingTool(service.ctx, config.drawing, logger, runtime.tasks, runtime.mediaSender, runtime.targetForAgent);
     const draw = service.definitions.get('qqbot_draw_image');
     const result = await draw?.execute?.({ prompt: '蓝汐自拍' }, { signal: new AbortController().signal, agent: { id: 'agent-1' } });
     await runtime.tasks.whenIdle();
@@ -115,7 +115,7 @@ describe('extension media tools', () => {
     } }).drawing;
     const service = serviceContext();
     const runtime = mediaRuntime();
-    modules.drawing.registerDrawingTool(service.ctx, config, logger, runtime.tasks, runtime.mediaSender, runtime.targetForAgent, runtime.notifyFailure);
+    modules.drawing.registerDrawingTool(service.ctx, config, logger, runtime.tasks, runtime.mediaSender, runtime.targetForAgent);
     await service.definitions.get('qqbot_draw_image')?.execute?.({ prompt: 'portrait', nsfw: true }, { signal: new AbortController().signal, agent: { id: 'agent-1' } });
     await runtime.tasks.whenIdle();
 
@@ -147,7 +147,7 @@ describe('extension media tools', () => {
     } }).drawing;
     const service = serviceContext();
     const runtime = mediaRuntime();
-    modules.drawing.registerDrawingTool(service.ctx, config, logger, runtime.tasks, runtime.mediaSender, runtime.targetForAgent, runtime.notifyFailure);
+    modules.drawing.registerDrawingTool(service.ctx, config, logger, runtime.tasks, runtime.mediaSender, runtime.targetForAgent);
     await service.definitions.get('qqbot_draw_image')?.execute?.({ prompt: 'portrait', nsfw }, { signal: new AbortController().signal, agent: { id: 'agent-1' } });
     await runtime.tasks.whenIdle();
 
@@ -171,7 +171,7 @@ describe('extension media tools', () => {
     const service = serviceContext();
     const runtime = mediaRuntime();
 
-    modules.drawing.registerDrawingTool(service.ctx, config.drawing, logger, runtime.tasks, runtime.mediaSender, runtime.targetForAgent, runtime.notifyFailure);
+    modules.drawing.registerDrawingTool(service.ctx, config.drawing, logger, runtime.tasks, runtime.mediaSender, runtime.targetForAgent);
     const draw = service.definitions.get('qqbot_draw_image');
     const result = await draw?.execute?.({ prompt: '夜空中的风筝' }, { signal: new AbortController().signal, agent: { id: 'agent-1' } });
     await runtime.tasks.whenIdle();
@@ -182,6 +182,34 @@ describe('extension media tools', () => {
       'https://draw.example/v1/images/generations',
       'https://draw.example/v1/chat/completions',
     ]);
+  });
+
+  it('returns a background drawing failure to the originating agent for a possible retry', async () => {
+    const directory = tempDirectory();
+    const modules = await loadMediaModules(directory);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('upstream unavailable', { status: 502 })));
+    const config = ConfigSchema({ appId: 'bot', appSecret: 'test', drawing: {
+      baseUrl: 'https://draw.example/v1', model: 'image-model', protocol: 'images',
+    } });
+    const runtime = mediaRuntime();
+    const agent = { id: 'agent-1', followup: vi.fn() };
+    const service = serviceContext({ get: id => id === agent.id ? agent : undefined });
+
+    modules.drawing.registerDrawingTool(service.ctx, config.drawing, logger, runtime.tasks,
+      runtime.mediaSender, runtime.targetForAgent);
+    const result = await service.definitions.get('qqbot_draw_image')?.execute?.(
+      { prompt: '夜空中的风筝' }, { signal: new AbortController().signal, agent },
+    );
+    await runtime.tasks.whenIdle();
+
+    expect(result).toMatchObject({ taskId: expect.any(String) });
+    expect(agent.followup).toHaveBeenCalledOnce();
+    expect(agent.followup.mock.calls[0]?.[0]).toMatchObject({
+      role: 'user',
+      source: { kind: 'plugin:dsh-im-qqbot' },
+      content: [{ type: 'text', text: expect.stringContaining('HTTP 502') }],
+    });
+    expect(runtime.notifyFailure).not.toHaveBeenCalled();
   });
 
   it('generates TTS audio and invokes the current-chat file sender when auto-send is enabled', async () => {
