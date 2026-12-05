@@ -42,6 +42,7 @@ describe('simulated QQ group messages through group memory and DSH inbound', () 
     groupMemory: { enabled: true, flushIntervalMs: 60_000 },
   });
   const bot = new QQBot({ appId: config.appId, appSecret: config.appSecret, logger });
+  vi.spyOn(bot.api, 'get').mockResolvedValue({ group_name: '模拟群' });
   const chain: Middleware[] = [];
   vi.spyOn(bot, 'use').mockImplementation((...steps) => { chain.push(...steps); return bot; });
   const memoryDependencies: GroupMemoryDependencies = {

@@ -27,6 +27,9 @@ import { createAccountRpcHandler } from '../runtime/account-routes.ts';
 import { createConfigRpcHandler } from '../runtime/config-routes.ts';
 import { createMemeLibraryProvider } from '../runtime/meme-library.ts';
 import { openMemoryFolder } from '../runtime/memory-folder.ts';
+import { accountPortraitDirectory } from '../features/group-memory/portrait-path.ts';
+import { PLUGIN_HOME } from '../shared/dirs.ts';
+import { mkdirSync } from 'node:fs';
 import { createModelMemoryExtractor } from '../features/group-memory/model-extractor.ts';
 import { createModelOptionsProvider } from '../runtime/model-options.ts';
 import { registerPluginRpc } from '../rpc-carrier.ts';
@@ -277,7 +280,22 @@ export async function bootstrapGateway(
     logger.warn(`qqbot-nodejs SDK 不支持 disconnected 事件（请升级 @tencent-connect/qqbot-nodejs 至 1.0.5+）: ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  bot.on('ready', () => {
+  let directoryRetry: NodeJS.Timeout | undefined;
+  ctx.effect(() => () => clearTimeout(directoryRetry), 'qqbot-suite.memory-directory');
+  bot.on('ready', data => {
+    const user = (data as { user?: { username?: unknown } } | null)?.user;
+    const name = typeof user?.username === 'string' ? user.username.trim() : undefined;
+    clearTimeout(directoryRetry);
+    const updateDirectory = () => {
+      try {
+        mkdirSync(accountPortraitDirectory(PLUGIN_HOME, config.appId, name), { recursive: true, mode: 0o700 });
+      } catch (error) {
+        logger.warn(`[group-memory] account directory update failed: ${error instanceof Error ? error.message : String(error)}`);
+        directoryRetry = setTimeout(updateDirectory, 60_000);
+        directoryRetry.unref();
+      }
+    };
+    updateDirectory();
     console.log(`[im-qqbot] Bot ready! appId=${config.appId}`);
   });
 
