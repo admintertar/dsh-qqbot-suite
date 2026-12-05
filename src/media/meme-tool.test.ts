@@ -40,6 +40,7 @@ describe('qqbot_send_meme', () => {
     mkdirSync(join(pack, 'memes', 'happy'), { recursive: true });
     writeFileSync(join(pack, 'memes', 'happy', 'ok.jpg'), 'image');
     expect(findMemePackRoot(packageMemes)).toBe(pack);
+    expect(resolveMemeRoot(packageMemes)).toBe(pack);
   });
 
   it('discovers DSH meme pack roots and enumerates image-only pack entries', () => {
@@ -105,5 +106,28 @@ describe('qqbot_send_meme', () => {
       all.meme, all.sendFile, root, logger);
     const empty = await second.get('qqbot_send_meme')?.execute?.({}, { signal: new AbortController().signal });
     expect(empty).toMatchObject({ sent: false, reason: 'empty' });
+  });
+
+  it('reports blocked images separately and sends after the pack is allowed', async () => {
+    const workspace = temporaryDirectory();
+    const pack = temporaryDirectory();
+    const image = addImage(pack, 'happy', 'ok.png');
+    let definition: { execute: (args: unknown, exec: { signal: AbortSignal }) => Promise<Record<string, unknown>> };
+    const execute = vi.fn(async () => ({ isError: false }));
+    const tools = {
+      register(value: unknown) { definition = value as typeof definition; },
+      get() { return {}; },
+      execute,
+    };
+    const config = ConfigSchema({ appId: 'bot', appSecret: 'test', meme: { packDir: pack, chance: 1 } });
+    registerMemeTool({ get: () => tools } as unknown as Context, config.meme, config.sendFile, workspace, logger);
+    const exec = { signal: new AbortController().signal };
+    expect(await definition!.execute({}, exec)).toMatchObject({ sent: false, reason: 'path-denied' });
+    expect(execute).not.toHaveBeenCalled();
+
+    registerMemeTool({ get: () => tools } as unknown as Context,
+      config.meme, { ...config.sendFile, extraRoots: [pack] }, workspace, logger);
+    expect(await definition!.execute({}, exec)).toMatchObject({ sent: true, path: image });
+    expect(execute).toHaveBeenCalledOnce();
   });
 });

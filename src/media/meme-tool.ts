@@ -56,7 +56,10 @@ function firstDirectory(files: { isDirectory(): boolean; name: string }[], base:
 }
 
 export function resolveMemeRoot(configuredPath: string, dshHome = process.env.DSH_HOME || join(homedir(), '.dsh')): string {
-  if (configuredPath.trim()) return resolve(expandHome(configuredPath.trim()));
+  if (configuredPath.trim()) {
+    const directory = resolve(expandHome(configuredPath.trim()));
+    return findMemePackRoot(directory) ?? directory;
+  }
   const homes = [...new Set([dshHome, join(homedir(), '.dsh')])];
   for (const home of homes) {
     try {
@@ -165,8 +168,16 @@ export function registerMemeTool(
       if (Math.random() >= meme.chance) return { sent: false, reason: 'chance', hint: '本轮只回文字，不要重试' };
       const args = (rawArgs ?? {}) as MemeArguments;
       const root = resolveMemeRoot(meme.packDir);
-      const all = listMemes(root).filter(entry => isPathAllowed(entry.path, sendFile, cwd));
-      if (all.length === 0) return { sent: false, reason: 'empty', hint: `表情包图库为空或目录未加入文件白名单：${root}` };
+      const images = listMemes(root);
+      if (images.length === 0) {
+        logger.warn(`qqbot-suite: 表情包图库未找到图片 (${root})`);
+        return { sent: false, reason: 'empty', hint: `表情包图库未找到图片，请检查图库目录（应包含 memes/分类/图片）：${root}` };
+      }
+      const all = images.filter(entry => isPathAllowed(entry.path, sendFile, cwd));
+      if (all.length === 0) {
+        logger.warn(`qqbot-suite: 表情包图库的 ${images.length} 张图片均被文件白名单拒绝 (${root})`);
+        return { sent: false, reason: 'path-denied', hint: `图库中有 ${images.length} 张图片，但文件白名单未放行。请在 sendFile.extraRoots 中加入图库目录：${root}` };
+      }
 
       const requestedTag = typeof args.tag === 'string' ? args.tag.trim() : '';
       const tagged = requestedTag && requestedTag !== 'any' ? all.filter(entry => entry.tag === requestedTag) : all;
