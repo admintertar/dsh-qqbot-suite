@@ -99,7 +99,7 @@ export interface GroupMemoryConfig {
   extractionProvider: string;
   /** 记忆提取模型，留空跟随该群的实际模型 */
   extractionModel: string;
-  /** 缓冲消息最大数量（默认10000） */
+  /** 待整理消息达到此条数时立即触发整理（默认10000） */
   maxMessages: number;
   /** 缓冲消息最大字节数（默认50MB） */
   maxBytes: number;
@@ -375,7 +375,7 @@ export const GroupMemoryConfigSchema: Schema<GroupMemoryConfig> = Schema.object(
   enabled: Schema.boolean().default(false).description('是否启用群记忆'),
   extractionProvider: Schema.string().default('').description('记忆提取模型提供方，留空跟随群聊'),
   extractionModel: Schema.string().default('').description('记忆提取模型，留空跟随群聊'),
-  maxMessages: Schema.number().min(100).max(100_000).default(10_000).description('缓冲消息最大数量'),
+  maxMessages: Schema.number().min(100).max(100_000).default(10_000).description('立即整理条数阈值'),
   maxBytes: Schema.number().min(1_000_000).max(500_000_000).default(50_000_000).description('缓冲消息最大字节数（字节）'),
   flushIntervalMs: Schema.number().min(60_000).max(3_600_000).default(900_000).description('定时刷新间隔（毫秒）'),
 }).default({

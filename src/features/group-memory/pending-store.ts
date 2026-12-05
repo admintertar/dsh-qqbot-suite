@@ -100,4 +100,9 @@ export class MemoryPendingStore {
       .get(this.appId);
     return { messageCount: Number(row?.messageCount ?? 0), sizeBytes: Number(row?.sizeBytes ?? 0) };
   }
+
+  groupMessageCount(group: string): number {
+    return Number(this.db.prepare('SELECT COUNT(*) AS n FROM memory_pending WHERE appId=? AND groupOpenId=?')
+      .get(this.appId, group)?.n ?? 0);
+  }
 }

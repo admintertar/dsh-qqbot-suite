@@ -23,6 +23,7 @@ function traceKey(id: string): string { return createHash('sha256').update(id).d
 export interface GroupMemoryDependencies {
   extractor: Pick<ModelMemoryExtractor, 'extract'>;
   route(groupId: string): MemoryModelRoute;
+  requestRun?(): Promise<void>;
 }
 
 /** One account per gateway; the buffer retains group identity for every message. */
@@ -31,7 +32,6 @@ export class GroupMemory {
   private readonly repo: FactRepository;
   private readonly validator: FactValidator;
   private readonly pending: MemoryPendingStore;
-  private readonly extractionTimer: NodeJS.Timeout;
   private readonly abort = new AbortController();
   private extraction?: Promise<void>;
   private closed = false;
@@ -45,11 +45,7 @@ export class GroupMemory {
     const db = this.manager.initialize();
     this.repo = new FactRepository(db);
     this.validator = new FactValidator(db);
-    this.pending = new MemoryPendingStore(db, config.appId, config.groupMemory);
-    this.extractionTimer = setInterval(() => {
-      void this.flush().catch(error => this.logger.warn(`[group-memory] background extraction failed: ${String(error)}`));
-    }, config.groupMemory.flushIntervalMs);
-    this.extractionTimer.unref();
+    this.pending = new MemoryPendingStore(db, config.appId, { maxMessages: 100_000, maxBytes: config.groupMemory.maxBytes });
     this.syncPortraits();
     this.logger.info(`[group-memory] started app=${traceKey(config.appId)} database=${join(directory, 'group-memory.sqlite')}`);
   }
@@ -64,9 +60,14 @@ export class GroupMemory {
 
   private async extractPending(): Promise<void> {
     if (!this.dependencies) throw new Error('群记忆模型提取器不可用');
+    const failed = new Set<string>();
+    let firstPass = true;
+    do {
     for (const group of this.pending.groups()) {
+      if (failed.has(group)) continue;
+      if (!firstPass && this.pending.groupMessageCount(group) < this.config.groupMemory.maxMessages) continue;
       try {
-        // Bound each cycle so a busy group yields to the remaining groups.
+        // A normal run takes one batch per group, then drains threshold-sized backlogs.
         const batch = this.pending.batch(group, 40, 24_000);
         if (!batch.length || this.closed) continue;
         const inherited = this.dependencies.route(group);
@@ -91,9 +92,18 @@ export class GroupMemory {
       } catch (error) {
         if (this.closed) return;
         this.logger.warn(`[group-memory] extraction retained for retry group=${traceKey(group)}: ${error instanceof Error ? error.message : String(error)}`);
+        failed.add(group);
+        continue;
       }
       await yieldToGateway();
     }
+    firstPass = false;
+    if (this.closed) break;
+    // A failed group is retried on the next Schedule occurrence, never in a tight loop.
+    const remaining = this.pending.groups().filter(group => !failed.has(group)
+      && this.pending.groupMessageCount(group) >= this.config.groupMemory.maxMessages);
+    if (!remaining.length) break;
+    } while (!this.closed);
   }
 
   async observe(ctx: MiddlewareContext): Promise<void> {
@@ -128,6 +138,9 @@ export class GroupMemory {
     }
     const added = this.pending.enqueue(message);
     this.logger.debug(`[group-memory] inbound ${added ? 'buffered' : 'dropped'} group=${group} member=${traceKey(msg.senderId)} message=${traceKey(msg.messageId)}${added ? '' : ' reason=duplicate-or-capacity'}`);
+    if (added && this.pending.groupMessageCount(msg.groupOpenid) >= this.config.groupMemory.maxMessages) {
+      void this.dependencies?.requestRun?.().catch(error => this.logger.warn(`[group-memory] threshold schedule request failed: ${String(error)}`));
+    }
   }
 
   private forget(msg: BufferedMessage): void {
@@ -249,7 +262,6 @@ export class GroupMemory {
   close(): void {
     this.closed = true;
     clearTimeout(this.portraitRetry);
-    clearInterval(this.extractionTimer);
     this.abort.abort(new Error('群记忆插件已关闭'));
     this.manager.close();
     this.logger.info(`[group-memory] stopped app=${traceKey(this.config.appId)}`);

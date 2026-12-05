@@ -39,6 +39,47 @@ afterEach(() => {
 });
 
 describe('background model memory runtime', () => {
+  it('requests Schedule at the threshold, retains arrivals past the threshold and drains without duplicate extraction', async () => {
+    const extract = vi.fn(async () => []);
+    const { memory, directory } = fixture(extract, { maxMessages: 100 });
+    const requestRun = vi.fn(async () => {});
+    // Attach the same production dependency used by the middleware composition.
+    (memory as unknown as { dependencies: GroupMemoryDependencies }).dependencies.requestRun = requestRun;
+    for (let index = 0; index < 99; index++) await memory.observe(context('群聊消息', `input-${index}`));
+    expect(requestRun).not.toHaveBeenCalled();
+    await memory.observe(context('达到阈值', 'input-99'));
+    expect(requestRun).toHaveBeenCalledOnce();
+    await memory.observe(context('整理期间的新消息', 'input-100'));
+    expect(rows(directory, 'memory_pending')).toHaveLength(101);
+    await Promise.all([memory.flush(), memory.flush()]);
+    expect(extract).toHaveBeenCalledOnce();
+    expect(rows(directory, 'memory_pending')).toHaveLength(61);
+  });
+
+  it('counts each group independently, uses separate model contexts and continues after another group fails', async () => {
+    const extract = vi.fn(async (batch: BufferedMessage[], route: { provider: string; model: string }) => {
+      expect(new Set(batch.map(message => message.source.channelId)).size).toBe(1);
+      expect(route.model).toBe(`${batch[0].source.channelId}-model`);
+      if (batch[0].source.channelId === 'bad-group') throw new Error('failed provider');
+      return [];
+    });
+    const { memory, directory } = fixture(extract, { maxMessages: 100 });
+    const requestRun = vi.fn(async () => {});
+    (memory as unknown as { dependencies: GroupMemoryDependencies }).dependencies.requestRun = requestRun;
+    for (let index = 0; index < 60; index++) {
+      await memory.observe(context('A 群消息', `a-${index}`, 'bad-group'));
+      await memory.observe(context('B 群消息', `b-${index}`, 'good-group'));
+    }
+    expect(requestRun).not.toHaveBeenCalled();
+    for (let index = 60; index < 100; index++) await memory.observe(context('B 群消息', `b-${index}`, 'good-group'));
+    expect(requestRun).toHaveBeenCalledOnce();
+    await memory.flush();
+    expect(extract).toHaveBeenCalledTimes(2);
+    const pending = rows(directory, 'memory_pending');
+    expect(pending.filter(row => row.groupOpenId === 'bad-group')).toHaveLength(60);
+    expect(pending.filter(row => row.groupOpenId === 'good-group')).toHaveLength(60);
+  });
+
   it('keeps recall responsive during extraction and fences a concurrent forget before committing output', async () => {
     let release!: (facts: ExtractedFact[]) => void;
     let batch!: BufferedMessage[];
