@@ -127,4 +127,18 @@ describe('MessageBuffer', () => {
     const stats = buffer.getStats();
     expect(stats.messageCount).toBe(0);
   });
+
+  it('should reject add after destroy', () => {
+    const msg = createTestMessage({ messageId: 'msg-1' });
+    expect(buffer.add(msg)).toBe(true); // 正常添加
+
+    buffer.destroy();
+
+    // 销毁后尝试添加应该被拒绝
+    const msg2 = createTestMessage({ messageId: 'msg-2' });
+    expect(buffer.add(msg2)).toBe(false);
+
+    const stats = buffer.getStats();
+    expect(stats.messageCount).toBe(0); // 没有新消息
+  });
 });

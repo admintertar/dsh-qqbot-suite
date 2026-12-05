@@ -44,6 +44,11 @@ export class DatabaseManager {
       return this.db;
     } catch (err) {
       logger.error('[group-memory:db] Initialization failed:', err);
+      // 确保初始化失败时关闭数据库连接
+      if (this.db) {
+        this.db.close();
+        this.db = null;
+      }
       throw err;
     }
   }

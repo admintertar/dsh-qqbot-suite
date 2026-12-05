@@ -24,6 +24,7 @@ export class MessageBuffer {
   private flushTimer?: NodeJS.Timeout;
   private dedup: DeduplicationLogic;
   private flushCallback?: BufferFlushCallback;
+  private destroyed: boolean = false;
 
   constructor(
     private config: BufferConfig = DEFAULT_BUFFER_CONFIG,
@@ -42,9 +43,17 @@ export class MessageBuffer {
 
   /**
    * 添加消息到缓冲
-   * 返回true=成功添加，false=缓冲满或重复
+   * 返回true=成功添加，false=缓冲满或重复或已销毁
    */
   add(msg: BufferedMessage): boolean {
+    // 检查缓冲是否已销毁
+    if (this.destroyed) {
+      this.logger?.warn(
+        `[buffer] Cannot add message to destroyed buffer. messageId: ${msg.messageId}`
+      );
+      return false;
+    }
+
     // 1. 去重检查
     if (this.dedup.isDuplicate(msg)) {
       return false;
@@ -192,6 +201,8 @@ export class MessageBuffer {
     this.dedup.destroy();
     this.messages.clear();
     this.sizeBytes = 0;
+    this.destroyed = true;
+    this.logger?.info('[buffer] Buffer destroyed');
   }
 
   /**

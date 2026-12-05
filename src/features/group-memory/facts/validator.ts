@@ -74,11 +74,11 @@ export class FactValidator {
    * 基础验证
    */
   private validateBasic(candidate: ExtractedFact): boolean {
-    // 1. 内容长度检查
+    // 1. 内容长度检查（允许更长的内容，最长5000字符）
     if (
       !candidate.content ||
       candidate.content.length < 2 ||
-      candidate.content.length > 1000
+      candidate.content.length > 5000
     ) {
       return false;
     }
@@ -178,6 +178,10 @@ export class FactValidator {
       memberId = candidate.extractedMentions[0];
     }
 
+    // 分离 fact 和 detail
+    const shortFact = candidate.content.substring(0, 200);
+    const detail = candidate.content.length > 200 ? candidate.content : undefined;
+
     return {
       recordId: generateUuid(),
       ownership: {
@@ -188,7 +192,8 @@ export class FactValidator {
       category: candidate.category || 'decision',
       type: 'semantic', // MVP都当作语义记忆
       status: 'staged', // 新提取的都是staged，等待后台整理提交
-      fact: candidate.content.substring(0, 200),
+      fact: shortFact,
+      detail,
       topics: this.extractTopics(candidate.content),
       source: candidate.source,
       confidence: candidate.confidence,

@@ -13,7 +13,7 @@ export class FactExtractor {
     promise: /(我|咱们|大家).{0,10}(负责|订|订好|安排|准备|处理).{0,10}(吧|啦|了|啦|呀)/,
     rule: /(每|每次|每周|每天|定期|规定|规则|约定).{0,10}(早上|下午|晚上|周[一-日]|号)\d{0,2}(点|:)/,
     confirm: /(同意|确认|就这样|就这么|决定了|定了|就这么办|可以).{0,5}(吧|啦|了|啦)/,
-    forget: /(忘掉|删掉|别记得|清除|不用记|忘记).{0,10}(昵称|画像|信息|记录|喜好|偏好)/,
+    forget: /(忘掉|删掉|别记得|清除|不用记|忘记)\s*(?:我的)?\s*(昵称|画像|信息|记录|喜好|偏好|那个(活动|事件|事情|决定|规则))/,
     selfDesc: /(我|咱|俺).{0,3}(平时|通常|一般|喜欢|习惯|都是).{0,5}([一-龥]+)/,
   };
 
@@ -42,9 +42,10 @@ export class FactExtractor {
 
       // 3. 检测删除请求
       if (features.hasForget) {
+        const forgetCategory = this.inferForgetCategory(msg.content);
         candidates.push({
           type: 'forget_request',
-          category: 'member_profile',
+          category: forgetCategory,
           messageId: msg.messageId,
           content: msg.content,
           source: msg.source,
@@ -145,13 +146,33 @@ export class FactExtractor {
   }
 
   /**
+   * 推断删除请求的目标分类
+   */
+  private inferForgetCategory(content: string): FactCategory {
+    // 检查是否包含特定的分类关键词
+    if (/(那个)?活动|(那个)?事件|(那个)?事情|(那个)?决定/.test(content)) {
+      return 'event';
+    }
+    if (/(那个)?规则|(那个)?约定|群里的/.test(content)) {
+      return 'group_rule';
+    }
+    if (/(那个)?承诺|(那个)?任务|负责/.test(content)) {
+      return 'promise';
+    }
+
+    // 默认为成员画像（最常见的情况：删除昵称、喜好、偏好等）
+    return 'member_profile';
+  }
+
+  /**
    * 提取遗忘请求的目标
    */
   private extractForgetTargets(content: string): string[] {
     const match = content.match(this.patterns.forget);
     if (!match) return [];
 
-    const target = match[2]; // 第二个捕获组是目标（昵称/画像等）
+    // 获取具体的目标：昵称、画像、信息等
+    const target = match[1] || match[2];
     return target ? [target] : [];
   }
 
