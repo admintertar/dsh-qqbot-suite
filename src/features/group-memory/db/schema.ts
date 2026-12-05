@@ -94,9 +94,11 @@ CREATE TABLE IF NOT EXISTS portrait_sync (
   error TEXT,                 -- 最后一次失败的错误
   nextRetryAt INTEGER,
 
-  PRIMARY KEY (appId, groupOpenId, memberId),
-  INDEX idx_pending_sync (syncStatus, nextRetryAt)
+  PRIMARY KEY (appId, groupOpenId, memberId)
 );
+
+CREATE INDEX IF NOT EXISTS idx_portrait_pending_sync
+  ON portrait_sync(syncStatus, nextRetryAt);
 
 -- 操作审计日志
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -108,22 +110,25 @@ CREATE TABLE IF NOT EXISTS audit_log (
   actorId TEXT,               -- 执行人OpenID（NULL=自动）
   actorRole TEXT,             -- 'owner' | 'admin' | 'bot' | 'member'
   timestamp INTEGER NOT NULL,
-  details TEXT,               -- JSON：{before, after, reason}
-
-  INDEX idx_audit_app_group (appId, groupOpenId),
-  INDEX idx_audit_target (appId, groupOpenId, targetRecordId)
+  details TEXT                -- JSON：{before, after, reason}
 );
+
+CREATE INDEX IF NOT EXISTS idx_audit_app_group
+  ON audit_log(appId, groupOpenId);
+
+CREATE INDEX IF NOT EXISTS idx_audit_target
+  ON audit_log(appId, groupOpenId, targetRecordId);
 
 -- 性能指标表（可选，用于监控）
 CREATE TABLE IF NOT EXISTS metrics (
   timestamp INTEGER NOT NULL,
   metric_type TEXT NOT NULL,  -- 'buffer_size' | 'query_latency' | 'batch_duration'
   value REAL NOT NULL,
-  metadata TEXT,              -- JSON
-
-  PRIMARY KEY (timestamp, metric_type),
-  INDEX idx_metrics_type_time (metric_type, timestamp DESC)
+  metadata TEXT                -- JSON
 );
+
+CREATE INDEX IF NOT EXISTS idx_metrics_type_time
+  ON metrics(metric_type, timestamp DESC);
 `;
 
 /**

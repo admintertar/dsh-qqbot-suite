@@ -56,17 +56,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/tencent-connect/dsh-qqbot.git"
-  },
-  "homepage": "https://github.com/tencent-connect/dsh-qqbot#readme",
-  "bugs": {
-    "url": "https://github.com/admintertar/dsh-qqbot-suite/issues"
-  },
-  "repository": {
-    "type": "git",
     "url": "https://github.com/admintertar/dsh-qqbot-suite.git"
   },
   "homepage": "https://github.com/admintertar/dsh-qqbot-suite#readme",
+  "bugs": {
+    "url": "https://github.com/admintertar/dsh-qqbot-suite/issues"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
@@ -130,11 +125,13 @@
     "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.3",
     "@deepseek-ai/dsh-user-approval": "0.2.2-rc.3",
     "@deepseek-ai/schemastery": "3.19.0",
+    "@types/better-sqlite3": "^9.6.0",
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^26.2.0",
     "@types/qrcode": "^1.5.5",
     "@types/react": "~18.3.1",
     "@types/ws": "^8.18.1",
+    "better-sqlite3": "^13.2.0",
     "react": "^18.2.0",
     "tsdown": "^0.22.2",
     "typescript": "^5.5.0",

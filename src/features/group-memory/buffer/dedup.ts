@@ -42,7 +42,9 @@ export class DeduplicationLogic {
 
     // 不是重复，记录
     this.recentMessageIds.add(msg.messageId);
-    this.hashToTime.set(hash, Date.now());
+    if (!this.hashToTime.has(hash)) {
+      this.hashToTime.set(hash, Date.now());
+    }
     return false;
   }
 

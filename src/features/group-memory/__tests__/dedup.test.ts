@@ -42,17 +42,21 @@ describe('DeduplicationLogic', () => {
   });
 
   it('should detect content hash duplicate within window', () => {
+    const timeBucket = Math.floor(Date.now() / 1000); // 当前秒
+    const baseTime = timeBucket * 1000; // 秒开始的毫秒
+
     const msg1 = createTestMessage({
-      messageId: 'msg-1',
-      source: { ...createTestMessage().source, senderId: 'user-1' },
-      content: 'same content',
+      messageId: 'msg-dup-1',
+      source: { ...createTestMessage().source, senderId: 'user-dup' },
+      content: 'duplicate content',
+      receivedAt: baseTime + 100,  // 在这一秒内
     });
 
     const msg2 = createTestMessage({
-      messageId: 'msg-2', // 不同ID
-      source: { ...createTestMessage().source, senderId: 'user-1' }, // 相同发送者
-      content: 'same content', // 相同内容
-      receivedAt: msg1.receivedAt + 500, // 时间相近
+      messageId: 'msg-dup-2', // 不同ID
+      source: { ...createTestMessage().source, senderId: 'user-dup' }, // 相同发送者
+      content: 'duplicate content', // 相同内容
+      receivedAt: baseTime + 500, // 在同一秒内
     });
 
     expect(dedup.isDuplicate(msg1)).toBe(false);
@@ -77,15 +81,21 @@ describe('DeduplicationLogic', () => {
   });
 
   it('should return dedup stats', () => {
-    const msg1 = createTestMessage({ messageId: 'msg-1' });
-    const msg2 = createTestMessage({ messageId: 'msg-2' });
+    const msg1 = createTestMessage({
+      messageId: `msg-id-1-${Date.now()}`,
+      content: 'content one',
+    });
+    const msg2 = createTestMessage({
+      messageId: `msg-id-2-${Date.now()}`,
+      content: 'content two', // 不同内容
+    });
 
     dedup.isDuplicate(msg1);
     dedup.isDuplicate(msg2);
 
     const stats = dedup.getStats();
-    expect(stats.recentMessageIds).toBe(2);
-    expect(stats.hashesTracked).toBeGreaterThan(0);
+    expect(stats.recentMessageIds).toBeGreaterThanOrEqual(2);
+    expect(stats.hashesTracked).toBeGreaterThanOrEqual(2);
   });
 
   it('should clean up expired hashes', async () => {

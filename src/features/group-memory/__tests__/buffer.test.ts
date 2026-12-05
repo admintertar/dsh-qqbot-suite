@@ -64,30 +64,49 @@ describe('MessageBuffer', () => {
     expect(stats.sizeMB).toMatch(/^\d+\.\d+$/); // 格式为数字.数字
   });
 
-  it('should trigger flush when full by message count', () => {
-    const flushCallback = vi.fn();
-    buffer.setFlushCallback(flushCallback);
+  it('should trigger flush when full by message count', async () => {
+    let flushedCount = 0;
+    buffer.setFlushCallback(async (messages) => {
+      flushedCount += messages.length;
+    });
 
-    // 添加超过maxMessages的消息
+    // 添加超过maxMessages的消息（100是limit）
     for (let i = 0; i < 101; i++) {
       buffer.add(
-        createTestMessage({ messageId: `msg-${i}` })
+        createTestMessage({
+          messageId: `msg-flush-${i}`,
+          content: `message ${i}`, // 不同内容，避免去重
+        })
       );
     }
 
     // 由于缓冲满，应该触发flush
-    // 注：实际实现中flush是异步的，这里需要等待
-    expect(flushCallback).toHaveBeenCalled();
+    expect(flushedCount).toBeGreaterThan(0);
   });
 
   it('should maintain stats after multiple additions', () => {
+    // 创建一个较大的缓冲，这样不会自动刷新
+    const largeBuffer = new MessageBuffer({
+      ...DEFAULT_BUFFER_CONFIG,
+      maxMessages: 10000, // 很大的限制
+      maxBytes: 500 * 1024 * 1024, // 500MB
+      flushIntervalMs: 60000,
+    });
+
     for (let i = 0; i < 10; i++) {
-      buffer.add(createTestMessage({ messageId: `msg-${i}` }));
+      largeBuffer.add(
+        createTestMessage({
+          messageId: `msg-stats-${i}`,
+          content: `message ${i}`, // 不同内容
+        })
+      );
     }
 
-    const stats = buffer.getStats();
+    const stats = largeBuffer.getStats();
     expect(stats.messageCount).toBe(10);
     expect(stats.messageUtilization).toMatch(/^\d+\.\d+%$/);
+
+    largeBuffer.destroy();
   });
 
   it('should track dedup statistics', () => {

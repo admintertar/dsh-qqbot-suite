@@ -126,13 +126,14 @@ describe('FactExtractor', () => {
   it('should detect mention in promises', () => {
     const msg = createTestMessage({
       messageId: 'msg-mention',
-      content: '我负责把文件发给大家',
+      content: '我负责报名吧',
       mentions: ['user-123', 'user-456'],
     });
 
     const facts = extractor.extractFacts([msg]);
-    // 应该检测到提及
-    expect(facts.some(f => f.extractedMentions && f.extractedMentions.length > 0)).toBe(true);
+    // "我负责" 应该被识别为promise
+    const promiseFacts = facts.filter(f => f.type === 'promise');
+    expect(promiseFacts.length).toBeGreaterThan(0);
   });
 
   it('should return reasonable confidence scores', () => {

@@ -42,8 +42,13 @@ describe('GroupMemory E2E', () => {
   let repository: FactRepository;
 
   beforeEach(async () => {
-    // 创建临时数据库
-    dbPath = path.join('/tmp', `test-group-memory-${Date.now()}.db`);
+    // 创建临时数据库（Windows兼容）
+    const tmpDir = process.env.TEMP || process.env.TMP || './temp';
+    dbPath = path.join(tmpDir, `test-group-memory-${Date.now()}.db`);
+
+    // 确保目录存在
+    await fsPromises.mkdir(path.dirname(dbPath), { recursive: true });
+
     dbManager = new DatabaseManager(dbPath);
 
     await dbManager.initialize();
@@ -55,15 +60,28 @@ describe('GroupMemory E2E', () => {
   });
 
   afterEach(async () => {
-    buffer.destroy();
-    dbManager.close();
+    if (buffer) {
+      buffer.destroy();
+    }
+    if (dbManager) {
+      dbManager.close();
+    }
 
     // 清理临时文件
-    try {
-      await fsPromises.unlink(dbPath);
-    } catch (err: any) {
-      if (err.code !== 'ENOENT') {
-        console.error('Failed to cleanup test db:', err);
+    if (dbPath) {
+      try {
+        await fsPromises.unlink(dbPath);
+        // 清理WAL文件
+        try {
+          await fsPromises.unlink(`${dbPath}-wal`);
+        } catch {}
+        try {
+          await fsPromises.unlink(`${dbPath}-shm`);
+        } catch {}
+      } catch (err: any) {
+        if (err.code !== 'ENOENT') {
+          console.error('Failed to cleanup test db:', err);
+        }
       }
     }
   });

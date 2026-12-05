@@ -60,9 +60,30 @@ export class MessageBuffer {
         `(messages: ${this.messages.size}/${this.config.maxMessages}, ` +
         `bytes: ${this.sizeBytes}/${this.config.maxBytes})`
       );
-      this.flush().catch(err => {
+
+      // 立即同步刷新
+      try {
+        // 先刷新现有消息
+        const existingBatch = Array.from(this.messages.values()).sort(
+          (a, b) => a.receivedAt - b.receivedAt
+        );
+
+        if (this.flushCallback && existingBatch.length > 0) {
+          // 同步调用回调
+          const result = this.flushCallback(existingBatch);
+          if (result instanceof Promise) {
+            result.catch(err => {
+              this.logger?.error('[buffer] Flush failed:', err);
+            });
+          }
+        }
+
+        // 清空缓冲
+        this.messages.clear();
+        this.sizeBytes = 0;
+      } catch (err) {
         this.logger?.error('[buffer] Flush failed:', err);
-      });
+      }
 
       // 满了再试一次
       if (this.isFull(msgSize)) {
