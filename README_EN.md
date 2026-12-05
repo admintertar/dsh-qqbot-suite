@@ -6,6 +6,8 @@
 
 QQ connectivity and extension features are modified and integrated from the public source code of the two projects above. See each upstream project and its license.
 
+The current version is **0.1.2**, adding model-based group memory, DSH Schedule integration, independent message thresholds per group, and a memory-folder action. It also improves meme dependency installation and drawing error feedback. See the [changelog](./CHANGELOG_EN.md).
+
 ## Try the local build
 
 Run these PowerShell commands from the repository root to add the local plugin to a separate DSH profile.
@@ -46,6 +48,29 @@ Open **Settings → DSH QQ Bot Suite** and bind the account under 基本设置 (
 ### Message handling mode (messageHandlingMode)
 
 Defaults to **queue** (new messages are handled after the current task finishes); switch to **interrupt** to inject new messages into the running task immediately instead of queuing. Switching requires saving and reloading the plugin, which interrupts any running task.
+
+### Group memory (groupMemory)
+
+Enable group memory under Group Chat and save to create or resume the account's “QQ 群记忆整理” task in the current DSH profile. Disabling memory pauses the same Schedule. DSH must be running to execute scheduled work.
+
+Each group counts pending messages independently. Reaching its threshold requests an early run, while periodic runs also process pending input. One task coordinates the account's groups, with separate extraction contexts and model routing for each group. Memory collection happens before group reply rate control.
+
+| Config | Default | Description |
+| --- | --- | --- |
+| `groupMemory.enabled` | `false` | Enable memory and create or resume its Schedule |
+| `groupMemory.extractionProvider` | Empty | Extraction provider, inheriting the group provider when empty |
+| `groupMemory.extractionModel` | Empty | Independent extraction model, otherwise use each group's actual model |
+| `groupMemory.maxMessages` | `10000` | Early-run message threshold per group, range 100–100000 |
+| `groupMemory.maxBytes` | `50000000` | Pending queue byte limit per account, with a separate 100000-message capacity limit |
+| `groupMemory.flushIntervalMs` | `900000` | Schedule interval in milliseconds, default 15 minutes |
+
+The background model extracts member profiles, events, promises and decisions from conversation context. Pending input survives restarts and remains available after failures. Recall reads committed facts, so new information may become available after the next extraction run. Explicit requests to forget a nickname, preferences or a profile take effect immediately.
+
+The folder action opens exported member portraits under readable bot and group directory names. SQLite owns the facts. Editing Markdown files does not update the database. See the [group memory documentation](./docs/GROUP-MEMORY-CONFIG.md) for details.
+
+### Meme library
+
+Enabling the meme tool in Drawing detects `dsh-meme` and installs it through the DSH plugin manager when missing. Once a library is found, its directory and delivery path allowlist are filled in. Save the configuration to apply them.
 
 ### Access control (access)
 

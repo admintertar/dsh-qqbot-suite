@@ -6,6 +6,21 @@ This file records significant dsh-qqbot-suite updates from a product perspective
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.1.2] - 2026-12-06
+
+### Added
+
+- Model-based group memory extraction with an optional independent model and per-group model inheritance.
+- Automatic DSH Schedule creation or resumption when memory is enabled, pausing when disabled, and independent message thresholds for each group.
+- Durable pending messages, retry and restart recovery, and immediate forgetting with protection against stale extraction results.
+- A settings action to open memory folders, readable bot and group directory names, and stable identity across renames.
+- Automatic dsh-meme detection, installation, library discovery, and delivery path configuration.
+
+### Fixed
+
+- Clearer drawing authentication errors, meme library path resolution, and visible Windows memory folder opening.
+- Beijing dates in new QQ session titles.
+
 ## [Unreleased]
 
 This project is independently maintained and modifies and integrates public source code from Tencent's official dsh-qqbot and TONG5395/dsh-qqbot-expands.
