@@ -70,6 +70,12 @@ const EDITABLE_CONFIG_SCHEMAS: Record<string, (value: unknown) => unknown> = {
   voice: (v) => VoiceConfigSchema(v as never),
   drawing: (v) => DrawingConfigSchema(v as never),
   greeting: (v) => GreetingConfigSchema(v as never),
+  groupMemory: (v) => objectConfig(v, 'groupMemory', {
+    enabled: (value) => booleanSchema(value, 'groupMemory.enabled'),
+    maxMessages: (value) => boundedNumber(value, 'groupMemory.maxMessages', 100, 100_000),
+    maxBytes: (value) => boundedNumber(value, 'groupMemory.maxBytes', 1_000_000, 500_000_000),
+    flushIntervalMs: (value) => boundedNumber(value, 'groupMemory.flushIntervalMs', 60_000, 3_600_000),
+  }),
   textChunkLimit: (v) => boundedNumber(v, 'textChunkLimit', 1, 5000),
   sessionIdleTimeout: (v) => boundedNumber(v, 'sessionIdleTimeout', 0, Number.MAX_SAFE_INTEGER),
   maxQueue: (v) => boundedNumber(v, 'maxQueue', 0, 200),

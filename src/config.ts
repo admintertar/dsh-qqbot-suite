@@ -92,6 +92,17 @@ export interface GreetingConfig {
   greetings: string[];
 }
 
+export interface GroupMemoryConfig {
+  /** 是否启用群记忆 */
+  enabled: boolean;
+  /** 缓冲消息最大数量（默认10000） */
+  maxMessages: number;
+  /** 缓冲消息最大字节数（默认50MB） */
+  maxBytes: number;
+  /** 定时刷新间隔（毫秒，默认15分钟） */
+  flushIntervalMs: number;
+}
+
 export interface MediaConfig {
   /** 是否启用富媒体理解（图片/视频下载 + 工具分析） */
   enabled: boolean;
@@ -215,6 +226,8 @@ export interface ImQQBotConfig {
   drawing: DrawingConfig;
   /** 私聊主动问候配置 */
   greeting: GreetingConfig;
+  /** 群记忆配置 */
+  groupMemory: GroupMemoryConfig;
 }
 
 export const GateConfigSchema: Schema<GateConfig> = Schema.object({
@@ -354,6 +367,18 @@ export const GreetingConfigSchema: Schema<GreetingConfig> = Schema.object({
   greetings: [],
 });
 
+export const GroupMemoryConfigSchema: Schema<GroupMemoryConfig> = Schema.object({
+  enabled: Schema.boolean().default(true).description('是否启用群记忆'),
+  maxMessages: Schema.number().min(100).max(100_000).default(10_000).description('缓冲消息最大数量'),
+  maxBytes: Schema.number().min(1_000_000).max(500_000_000).default(50_000_000).description('缓冲消息最大字节数（字节）'),
+  flushIntervalMs: Schema.number().min(60_000).max(3_600_000).default(900_000).description('定时刷新间隔（毫秒）'),
+}).default({
+  enabled: true,
+  maxMessages: 10_000,
+  maxBytes: 50_000_000,
+  flushIntervalMs: 900_000,
+}).description('群记忆配置');
+
 /** 访问控制子 Schema（独立导出：config 路由的服务端校验复用） */
 export const AccessControlSchema: Schema<AccessControlConfig> = Schema.object({
   c2cMode: Schema.union(['open', 'allowlist', 'disabled']).default('open').description('C2C访问模式（默认开放）'),
@@ -443,4 +468,5 @@ export const ConfigSchema: Schema<ImQQBotConfig> = Schema.object({
   voice: VoiceConfigSchema,
   drawing: DrawingConfigSchema,
   greeting: GreetingConfigSchema,
+  groupMemory: GroupMemoryConfigSchema,
 });
