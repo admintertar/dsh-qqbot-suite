@@ -41,7 +41,11 @@ export async function setQQSessionTitle(agent: DshAgent, source: SessionNameSour
   try {
     const service = agent.ctx.get?.('sessionTitle') as { get(session: unknown): unknown; rename(session: unknown, title: string): unknown } | undefined;
     if (!service?.rename || !service.get || service.get(agent.session)) return;
-    const title = await source();
+    const name = await source();
+    const date = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(new Date());
+    const title = `${name}-${date}`;
     if (!service.get(agent.session)) await service.rename(agent.session, title);
   } catch (err) { logger.debug(`QQ 会话命名失败：${String(err)}`); }
 }
