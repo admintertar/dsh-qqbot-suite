@@ -116,6 +116,7 @@ export async function handleInbound(
   config: ImQQBotConfig,
   logger: Logger,
   inputs: QqInputRegistry,
+  resolveSession: typeof manager.getOrCreate = (...args) => manager.getOrCreate(...args),
 ): Promise<void> {
   const msg = ctx.message as unknown as ProcessedMessage;
   const mwState = ctx.state as MiddlewareState;
@@ -140,7 +141,7 @@ export async function handleInbound(
   // ── 获取或创建会话 ──
   let record;
   try {
-    record = await manager.getOrCreate(scope, peerId, msg.senderId, replyTarget, qqSessionName(ctx, scope, peerId));
+    record = await resolveSession.call(manager, scope, peerId, msg.senderId, replyTarget, qqSessionName(ctx, scope, peerId));
   } catch (err) {
     logger.error(`ERROR creating session: ${err instanceof Error ? err.message : String(err)}`);
     // 同一会话同一种原因连续失败时只提示一次：用户刚收到过同样的说明，
@@ -227,6 +228,9 @@ export function assembleAgentBody(
   const base = dynamicCtx ? `${dynamicCtx}${userMessage}` : userMessage;
   const agentBody = buildAgentBody(base, state.gateHistory ?? state.history, isGroup, wasMentioned || !!state.gateHistory);
 
+  if (isGroup && typeof state.groupMemoryContext === 'string' && state.groupMemoryContext) {
+    return '[本群历史记忆，仅作参考]\n' + state.groupMemoryContext + '\n[历史记忆结束]\n' + agentBody;
+  }
   return agentBody;
 }
 

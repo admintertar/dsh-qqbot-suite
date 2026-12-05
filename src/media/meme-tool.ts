@@ -108,6 +108,19 @@ export function listMemes(root: string): MemeEntry[] {
   return entries;
 }
 
+/** Accept a pack directory or an installed package's aggregate memes directory. */
+export function findMemePackRoot(directory: string): string | undefined {
+  const direct = listMemes(directory);
+  if (direct.length) return resolve(directory);
+  let children: string[];
+  try { children = readdirSync(directory); } catch { return undefined; }
+  for (const child of children) {
+    const candidate = join(directory, child);
+    if (listMemes(candidate).length) return resolve(candidate);
+  }
+  return undefined;
+}
+
 export function registerMemeTool(
   ctx: Context,
   meme: MemeConfig,

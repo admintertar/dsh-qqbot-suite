@@ -2,12 +2,13 @@
  * 事实Repository - CRUD操作
  */
 
-import Database from 'better-sqlite3';
-import { Fact, FactCategory, MemoryType } from '../types';
-import { generateUuid } from '../utils';
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import { transaction } from '../db/sqlite.ts';
+import { Fact, FactCategory, MemoryType } from '../types.ts';
+import { generateUuid, factKey } from '../utils.ts';
 
 export class FactRepository {
-  constructor(private db: Database.Database, private logger?: any) {}
+  constructor(private db: DatabaseSync, private logger?: any) {}
 
   /**
    * 插入新事实
@@ -55,13 +56,7 @@ export class FactRepository {
    * 批量插入事实
    */
   insertBatch(facts: Fact[]): void {
-    const insert = this.db.transaction((facts: Fact[]) => {
-      for (const fact of facts) {
-        this.insert(fact);
-      }
-    });
-
-    insert(facts);
+    transaction(this.db, () => { for (const fact of facts) this.insert(fact); });
     this.logger?.info(`[repo] Inserted batch of ${facts.length} facts`);
   }
 
@@ -123,7 +118,7 @@ export class FactRepository {
         AND (validUntil IS NULL OR validUntil > ?)
     `;
 
-    const params: any[] = [appId, groupOpenId, Date.now()];
+    const params: SQLInputValue[] = [appId, groupOpenId, Date.now()];
 
     // 主题词匹配（简单实现，后续可用FTS）
     if (topics.length > 0) {
@@ -192,37 +187,15 @@ export class FactRepository {
     recordId: string,
     reason: string
   ): void {
-    const now = Date.now();
 
-    const transaction = this.db.transaction(() => {
-      // 1. 标记事实为forgotten
-      const stmt1 = this.db.prepare(`
-        UPDATE facts
-        SET deletedAt = ?, status = 'forgotten'
-        WHERE recordId = ? AND appId = ? AND groupOpenId = ?
-      `);
-      stmt1.run(now, recordId, appId, groupOpenId);
-
-      // 2. 获取事实信息
+    transaction(this.db, () => {
       const fact = this.queryById(appId, groupOpenId, recordId);
-      if (fact) {
-        // 3. 添加到forgotten_facts表
-        const stmt2 = this.db.prepare(`
-          INSERT OR REPLACE INTO forgotten_facts
-          (appId, groupOpenId, recordId, sourceMessageId, deletedAt, reason)
-          VALUES (?, ?, ?, ?, ?, ?)
-        `);
-        stmt2.run(
-          appId,
-          groupOpenId,
-          recordId,
-          fact.source.messageId,
-          now,
-          reason
-        );
-      }
-
-      // 4. 记录审计日志
+      if (!fact) return;
+      this.db.prepare('INSERT OR IGNORE INTO forgotten_items VALUES (?,?,?,?)').run(
+        appId, groupOpenId, fact.source.messageId, factKey(fact.category, fact.detail || fact.fact));
+      this.db.prepare('DELETE FROM facts WHERE recordId=? AND appId=? AND groupOpenId=?').run(recordId,appId,groupOpenId);
+      if (fact.ownership.memberId) this.markPortrait(appId, groupOpenId, fact.ownership.memberId);
+      // Keep only the operation metadata.
       this.logAudit({
         operation: 'delete',
         targetRecordId: recordId,
@@ -232,8 +205,12 @@ export class FactRepository {
       });
     });
 
-    transaction();
     this.logger?.info(`[repo] Soft deleted ${recordId} with reason: ${reason}`);
+  }
+
+  markPortrait(app: string, group: string, member: string): void {
+    this.db.prepare(`INSERT INTO portrait_sync(appId,groupOpenId,memberId,version,syncStatus) VALUES(?,?,?,1,'pending')
+      ON CONFLICT(appId,groupOpenId,memberId) DO UPDATE SET version=version+1,syncStatus='pending'`).run(app,group,member);
   }
 
   /**
@@ -253,8 +230,7 @@ export class FactRepository {
     const staged = (stagedStmt.get(appId, groupOpenId) as any)?.count || 0;
 
     const forgottenStmt = this.db.prepare(`
-      SELECT COUNT(*) as count FROM facts
-      WHERE appId = ? AND groupOpenId = ? AND status = 'forgotten'
+      SELECT COUNT(*) as count FROM forgotten_items WHERE appId = ? AND groupOpenId = ?
     `);
     const forgotten = (forgottenStmt.get(appId, groupOpenId) as any)?.count || 0;
 

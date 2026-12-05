@@ -104,7 +104,7 @@ describe('FactExtractor', () => {
 
     const facts = extractor.extractFacts(batch);
     // 应该提取出约2个事实（有意义的）
-    expect(facts.length).toBeGreaterThanOrEqual(0);
+    expect(facts.map(f => f.category)).toEqual(['promise', 'group_rule']);
   });
 
   it('should extract topics from content', () => {
@@ -115,11 +115,26 @@ describe('FactExtractor', () => {
 
     const facts = extractor.extractFacts([msg]);
     // 应该至少提取出一些内容
-    expect(facts.length).toBeGreaterThanOrEqual(0);
+    expect(facts.some(f => f.category === 'event')).toBe(true);
   });
 
   it('should handle empty batch', () => {
     const facts = extractor.extractFacts([]);
+    expect(facts).toEqual([]);
+  });
+
+  it('keeps an event location attached to the time without retaining unrelated chat', () => {
+    const facts = extractor.extractFacts([createTestMessage({
+      content: '这周聚餐改到周五晚上七点，地点在西街小馆，今天好累',
+    })]);
+    expect(facts).toHaveLength(1);
+    expect(facts[0].content).toBe('这周聚餐改到周五晚上七点，地点在西街小馆');
+  });
+
+  it('does not persist the first clause of a question as an event', () => {
+    const facts = extractor.extractFacts([createTestMessage({
+      content: '这周聚餐几点，谁负责订位？只用文字回复。',
+    })]);
     expect(facts).toEqual([]);
   });
 

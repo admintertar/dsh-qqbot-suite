@@ -38,6 +38,31 @@ afterEach(() => {
 });
 
 describe('config rpc handler', () => {
+  it('opens the bound account memory folder without accepting a path from the client', async () => {
+    const openMemoryFolder = vi.fn(async () => {});
+    const { call } = createHarness({ boundAppId: () => 'current-account', openMemoryFolder });
+    expect(await call(CONFIG_METHODS.memoryFolderOpen, { path: 'C:/elsewhere', appId: 'other' }))
+      .toMatchObject({ ok: true, value: { opened: true } });
+    expect(openMemoryFolder).toHaveBeenCalledWith('current-account');
+  });
+
+  it('detects and prepares the meme library through the injected DSH package manager provider', async () => {
+    const memeLibrary = {
+      status: vi.fn(async () => ({ installed: false, canInstall: true, packDir: '', imageCount: 0, message: 'will install' })),
+      prepare: vi.fn(async (packDir: string) => ({ installed: true, canInstall: true, packDir: packDir || 'C:/profile/node_modules/dsh-meme/memes/dafeiyu-001', imageCount: 12, message: 'ready' })),
+    };
+    const { call } = createHarness({ memeLibrary });
+    expect(await call(CONFIG_METHODS.memeStatus)).toMatchObject({ ok: true, value: { status: { installed: false } } });
+    expect(await call(CONFIG_METHODS.memePrepare, { packDir: '' })).toMatchObject({ ok: true, value: { status: { installed: true, imageCount: 12 } } });
+    expect(memeLibrary.prepare).toHaveBeenCalledWith('');
+  });
+
+  it('surfaces meme install failures without writing partial config', async () => {
+    const memeLibrary = { status: vi.fn(), prepare: vi.fn(async () => { throw new Error('dsh-meme install failed'); }) };
+    const { call } = createHarness({ memeLibrary });
+    expect(await call(CONFIG_METHODS.memePrepare, {})).toMatchObject({ ok: false, error: { code: 'meme/prepare-failed', message: 'dsh-meme install failed' } });
+  });
+
   it('分发全部已知方法，未知方法报 unknown-method', async () => {
     const commands = vi.fn(() => []);
     const { call } = createHarness({
@@ -141,6 +166,29 @@ describe('config rpc handler', () => {
       access: { c2cMode: 'allowlist', c2cAllow: ['u1'], groupMode: 'open', groupAllow: [] },
     });
     expect(result).toEqual({ ok: true, value: { ok: true, message: '配置已保存，插件将自动重载（进行中的机器人会话将重置）' } });
+  });
+
+  it('saves the group memory opt-in and opt-out through the profile RPC', async () => {
+    profileDirState.dir = mkdtempSync(join(tmpdir(), 'qq-memory-settings-'));
+    const { call } = createHarness();
+    for (const enabled of [true, false]) {
+      expect(await call(CONFIG_METHODS.configSet, { groupMemory: { enabled } })).toMatchObject({ ok: true });
+      expect(readFileSync(join(profileDirState.dir, 'cordis.patch.yml'), 'utf8')).toContain('enabled: ' + enabled);
+    }
+  });
+
+  it('saves an independent memory extraction model and clears it to inherit the group model', async () => {
+    profileDirState.dir = mkdtempSync(join(tmpdir(), 'qq-memory-model-'));
+    const { call } = createHarness();
+    for (const model of [{ extractionProvider: 'magpie', extractionModel: 'auto/gpt-6.2-sol' }, { extractionProvider: '', extractionModel: '' }]) {
+      expect(await call(CONFIG_METHODS.configSet, { groupMemory: model })).toMatchObject({ ok: true });
+      const saved = readFileSync(join(profileDirState.dir, 'cordis.patch.yml'), 'utf8');
+      expect(saved).toContain('extractionProvider:');
+      expect(saved).toContain('extractionModel:');
+      if (model.extractionModel) expect(saved).toContain(model.extractionModel);
+    }
+    expect(await call(CONFIG_METHODS.configSet, { groupMemory: { extractionModel: 123 } }))
+      .toMatchObject({ ok: false, error: { code: 'config/invalid' } });
   });
 
   it('config.set：私聊与群聊模型覆盖及群聊预设均写入 profile patch', async () => {

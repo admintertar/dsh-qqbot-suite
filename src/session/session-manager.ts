@@ -1,5 +1,4 @@
 import { GROUP_SAFE_PRESET, GROUP_TOOL_DENIED } from '../shared/group-preset.ts';
-import { isSuiteTool } from '../media/suite-tools.ts';
 import { setQQSessionTitle, type SessionNameSource } from './session-title.ts';
 import { installQQPrompt, type QQPromptHandle } from '../prompt/install.ts';
 /**
@@ -555,10 +554,16 @@ export class SessionManager {
     }
     if (expected !== GROUP_SAFE_PRESET) return;
     // A host can disable an individual preset row. Verify both the live list and the installed guard.
-    const tools = agent.ctx.get('tools') as { definitions?(agent: DshAgent): object[]; checkGuards?(input: unknown): { reason?: string } | undefined } | undefined;
+    const tools = agent.ctx.get('tools') as { definitions?(scope?: unknown): Array<{ name?: string }>; checkGuards?(input: unknown): { reason?: string } | undefined } | undefined;
     const visible = tools?.definitions?.(agent);
     const denial = tools?.checkGuards?.({ name: 'qqbot_suite_policy_check', arguments: {}, agent });
-    if (!visible?.every(isSuiteTool) || denial?.reason !== GROUP_TOOL_DENIED) throw new Error('群聊安全工具策略未就绪，已暂停群聊处理。');
+    const allowed = new Set(['qqbot_send_file', 'qqbot_draw_image', 'qqbot_describe_image', 'qqbot_send_meme', 'qq_voice_say', 'qq_voice_stt', 'qq_voice_status']);
+    const required = new Set(['qqbot_send_file', 'qqbot_draw_image', 'qqbot_send_meme', 'qq_voice_say', 'qq_voice_stt', 'qq_voice_status']);
+    const registered = new Set(visible?.map(definition => definition.name).filter((name): name is string => typeof name === 'string'));
+    if (!visible || [...required].some(name => !registered.has(name))
+      || [...registered].some(name => !allowed.has(name)) || denial?.reason !== GROUP_TOOL_DENIED) {
+      throw new Error('群聊安全工具策略未就绪，已暂停群聊处理。');
+    }
   }
 
   private async verifyNewHandle(scope: ChatScope, key: string, handle: DshAgentHandle): Promise<void> {
@@ -617,6 +622,54 @@ export class SessionManager {
     }
   }
 
+  /** Resume an existing mapped session for a local synthetic group ingress without creating replacements. */
+  async getExistingGroupSession(
+    peerId: string,
+    senderId: string,
+    expectedSessionId: string,
+    displayName?: SessionNameSource,
+  ): Promise<SessionRecord> {
+    const key = this.sessionKey('group', peerId);
+    this.assertSessionNotArchived(expectedSessionId);
+    if (this.getEffectivePresetByKey(key) !== GROUP_SAFE_PRESET) {
+      throw new Error('测试入站只支持群聊安全预设。');
+    }
+    if (this.modelResolver.getSessionId(key) !== expectedSessionId) {
+      throw new Error('测试入站拒绝处理：群与目标会话映射不匹配。');
+    }
+    const existing = this.sessions.get(key);
+    if (existing) {
+      if (existing.sessionId !== expectedSessionId || this.getEffectivePresetByKey(key) !== GROUP_SAFE_PRESET) {
+        throw new Error('测试入站拒绝处理：活动会话与群聊安全预设不匹配。');
+      }
+      this.verifyGroupAgent(key, existing.agent);
+      // A synthetic request is observed in place and must not change subsequent QQ reply routing.
+      return existing;
+    }
+
+    const pending = this.inflight.get(key);
+    if (pending) {
+      const shared = await pending;
+      if (shared.sessionId !== expectedSessionId || this.getEffectivePresetByKey(key) !== GROUP_SAFE_PRESET) {
+        throw new Error('测试入站拒绝处理：目标会话正在被其他操作切换。');
+      }
+      this.verifyGroupAgent(key, shared.agent);
+      return shared;
+    }
+
+    const address = this.deliveryAddress(expectedSessionId);
+    if (!address || address.scope !== 'group' || address.targetId !== peerId) {
+      throw new Error('测试入站拒绝处理：目标会话的群聊地址无效。');
+    }
+    const task = this.openSession(key, 'group', peerId, senderId, address, displayName, expectedSessionId);
+    this.inflight.set(key, task);
+    try {
+      return await task;
+    } finally {
+      this.inflight.delete(key);
+    }
+  }
+
   /** getOrCreate 的实际打开流程（已通过 singleflight 保证同 key 串行） */
   private async openSession(
     key: string,
@@ -625,8 +678,13 @@ export class SessionManager {
     senderId: string,
     replyTarget: ReplyTarget,
     displayName?: SessionNameSource,
+    existingOnlySessionId?: string,
   ): Promise<SessionRecord> {
+    const opensExistingOnly = existingOnlySessionId !== undefined;
     const route = this.modelResolver.getEffectiveRoute(key, scope);
+    if (existingOnlySessionId !== undefined && this.modelResolver.getSessionId(key) !== existingOnlySessionId) {
+      throw new Error('测试入站拒绝处理：群与目标会话映射已变化。');
+    }
     // prefs 命中 = 已知存量会话；miss 时取 0.5.x 派生 id 仅作存量探测候选，不用于新建
     const candidateIsLegacy = this.modelResolver.getSessionId(key) === undefined;
     let sessionId = SessionId(this.currentSessionId(key));
@@ -636,6 +694,12 @@ export class SessionManager {
     let handle: DshAgentHandle | undefined;
     let agentPreset: string | undefined;
 
+    const strictHeader = existingOnlySessionId === undefined ? undefined : await this.host.sessionHeader(sessionId);
+    if (opensExistingOnly && (String(sessionId) !== existingOnlySessionId
+      || strictHeader?.agentPreset !== GROUP_SAFE_PRESET)) {
+      throw new Error('测试入站拒绝处理：只允许恢复现有的群聊安全预设会话。');
+    }
+
     const live = this.agents.get(sessionId);
     if (live) {
       if (scope === 'group') {
@@ -643,14 +707,17 @@ export class SessionManager {
         agentPreset = this.getEffectivePresetByKey(key);
       }
       agent = live;
-      this.persistSessionId(key, sessionId);
+      if (!opensExistingOnly) this.persistSessionId(key, sessionId);
       this.logger.info(`reusing live agent: key=${key}`);
     } else {
       // preset 只解析一次：resume/create 共用同一组合，避免重复 resolve/mount 目录。
       // 优先 session 当初的 preset（started 锁定语义），无则用当前 effective preset。
-      const header = await this.host.sessionHeader(sessionId);
+      const header = strictHeader ?? await this.host.sessionHeader(sessionId);
       const persisted = header?.agentPreset;
       const presetId = scope === 'group' ? this.getEffectivePresetByKey(key) : persisted ?? this.getEffectivePresetByKey(key);
+      if (opensExistingOnly && persisted !== GROUP_SAFE_PRESET) {
+        throw new Error('测试入站拒绝处理：目标会话的已保存预设不是群聊安全预设。');
+      }
       const composed = await this.composePreset(presetId, scope);
       agentPreset = composed.agentPreset;
       // Preserve the old transcript and its desktop preset. Bind QQ to a fresh session on a policy change.
@@ -666,9 +733,10 @@ export class SessionManager {
         handle = resumed;
         await this.verifyNewHandle(scope, key, resumed);
         // 0.5.x 迁移：候选命中老会话，沿用并落盘
-        this.persistSessionId(key, sessionId);
+        if (!opensExistingOnly) this.persistSessionId(key, sessionId);
         this.logger.info(`resumed session: key=${key} preset=${agentPreset ?? 'none'} route=${resumeRoute ? `${resumeRoute.provider}/${resumeRoute.model}` : 'session-own'}`);
       } catch (err) {
+        if (opensExistingOnly) throw err;
         // 写句柄被占用 = 会话正在被使用，任何情况下都不能拿同一个 id 重建
         if (classifySessionError(err) === 'session-busy') throw err;
         if (!(await this.mayCreateAfterResumeFailure(key, sessionId, err))) throw err;

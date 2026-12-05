@@ -5,9 +5,9 @@
  * - 自动清理过期消息
  */
 
-import { BufferedMessage, BufferConfig } from '../types';
-import { DeduplicationLogic } from './dedup';
-import { getJsonSize } from '../utils';
+import { BufferedMessage, BufferConfig } from '../types.ts';
+import { DeduplicationLogic } from './dedup.ts';
+import { getJsonSize } from '../utils.ts';
 
 export const DEFAULT_BUFFER_CONFIG: BufferConfig = {
   maxMessages: 10000,         // 最多10K条消息
@@ -24,6 +24,8 @@ export class MessageBuffer {
   private flushTimer?: NodeJS.Timeout;
   private dedup: DeduplicationLogic;
   private flushCallback?: BufferFlushCallback;
+  private retryBatch?: BufferedMessage[];
+  private inFlight?: Promise<void>;
   private destroyed: boolean = false;
 
   constructor(
@@ -48,66 +50,30 @@ export class MessageBuffer {
   add(msg: BufferedMessage): boolean {
     // 检查缓冲是否已销毁
     if (this.destroyed) {
-      this.logger?.warn(
-        `[buffer] Cannot add message to destroyed buffer. messageId: ${msg.messageId}`
-      );
+      this.logger?.warn('[group-memory] buffer rejected message because it is closed');
       return false;
     }
 
-    // 1. 去重检查
-    if (this.dedup.isDuplicate(msg)) {
-      return false;
-    }
-
-    // 2. 计算消息大小
     const msgSize = getJsonSize(msg);
-
-    // 3. 检查是否满
+    if (msgSize > this.config.maxBytes) return false;
     if (this.isFull(msgSize)) {
-      this.logger?.warn(
-        '[buffer] Buffer full, triggering flush... ' +
-        `(messages: ${this.messages.size}/${this.config.maxMessages}, ` +
-        `bytes: ${this.sizeBytes}/${this.config.maxBytes})`
-      );
-
-      // 立即同步刷新
-      try {
-        // 先刷新现有消息
-        const existingBatch = Array.from(this.messages.values()).sort(
-          (a, b) => a.receivedAt - b.receivedAt
-        );
-
-        if (this.flushCallback && existingBatch.length > 0) {
-          // 同步调用回调
-          const result = this.flushCallback(existingBatch);
-          if (result instanceof Promise) {
-            result.catch(err => {
-              this.logger?.error('[buffer] Flush failed:', err);
-            });
-          }
-        }
-
-        // 清空缓冲
-        this.messages.clear();
-        this.sizeBytes = 0;
-      } catch (err) {
-        this.logger?.error('[buffer] Flush failed:', err);
+      if (this.inFlight) {
+        this.logger?.warn('[group-memory] buffer at capacity while flush is in flight');
+        return false;
       }
-
-      // 满了再试一次
+      void this.flush().catch(err => this.logger?.error('[buffer] Flush failed:', err));
       if (this.isFull(msgSize)) {
-        this.logger?.warn('[buffer] Still full after flush, dropping message');
+        this.logger?.warn('[group-memory] buffer remains at capacity after flush was requested');
         return false;
       }
     }
-
+    if (this.dedup.isDuplicate(msg)) return false;
     // 4. 添加消息
-    this.messages.set(msg.messageId, msg);
+    this.messages.set(JSON.stringify([msg.source.channelId, msg.messageId]), msg);
     this.sizeBytes += msgSize;
 
     this.logger?.debug(
-      `[buffer] Added message ${msg.messageId}, ` +
-      `buffer: ${this.messages.size} messages, ${this.getSizeMB().toFixed(2)}MB`
+      `[group-memory] buffer accepted messages=${this.messages.size} sizeMB=${this.getSizeMB().toFixed(2)}`
     );
 
     return true;
@@ -117,34 +83,37 @@ export class MessageBuffer {
    * 强制刷新缓冲到后台处理
    */
   async flush(): Promise<void> {
-    if (this.messages.size === 0) {
+    if (this.inFlight) {
+      await this.inFlight;
+      if (this.messages.size) await this.flush();
       return;
     }
-
-    // 按时间排序
-    const batch = Array.from(this.messages.values()).sort(
-      (a, b) => a.receivedAt - b.receivedAt
-    );
-
-    this.logger?.info(
-      `[buffer] Flushing ${batch.length} messages (${this.getSizeMB().toFixed(2)}MB)...`
-    );
-
-    try {
-      // 调用刷新回调
-      if (this.flushCallback) {
-        await this.flushCallback(batch);
-      }
-
-      // 刷新成功，清空缓冲
-      this.messages.clear();
-      this.sizeBytes = 0;
-
-      this.logger?.info('[buffer] Flush completed successfully');
-    } catch (err) {
-      this.logger?.error('[buffer] Flush failed:', err);
-      throw err;
+    if (this.destroyed || !this.flushCallback || (!this.retryBatch && !this.messages.size)) return;
+    const batch = Array.from(this.messages.values()).sort((a, b) => a.receivedAt - b.receivedAt);
+    const started = Date.now();
+    const previous = this.retryBatch;
+    // Retry before detaching more messages. Each queue remains independently bounded.
+    if (previous) {
+      this.inFlight = (async () => { await this.flushCallback!(previous); this.retryBatch = undefined; })()
+        .finally(() => { this.inFlight = undefined; });
+      await this.inFlight;
+      return this.flush();
     }
+    this.messages = new Map();
+    this.sizeBytes = 0;
+    const run = async () => {
+      try {
+        this.logger?.debug(`[group-memory] flush started messages=${batch.length}`);
+        await this.flushCallback!(batch);
+        this.logger?.debug(`[group-memory] flush completed messages=${batch.length} elapsedMs=${Date.now() - started}`);
+      } catch (error) {
+        if (!this.destroyed) this.retryBatch = batch;
+        this.logger?.error(`[group-memory] flush failed messages=${batch.length} retainedForRetry=${!this.destroyed} elapsedMs=${Date.now() - started}: ${error instanceof Error ? error.message : String(error)}`);
+        throw error;
+      }
+    };
+    this.inFlight = run().finally(() => { this.inFlight = undefined; });
+    return this.inFlight;
   }
 
   /**
@@ -177,7 +146,7 @@ export class MessageBuffer {
   private startFlushTimer(): void {
     this.flushTimer = setInterval(() => {
       this.cleanup();
-      if (this.messages.size > 0) {
+      if (this.retryBatch || this.messages.size > 0) {
         this.flush().catch(err => {
           this.logger?.error('[buffer] Timer flush failed:', err);
         });
@@ -199,6 +168,7 @@ export class MessageBuffer {
       this.flushTimer = undefined;
     }
     this.dedup.destroy();
+    this.retryBatch = undefined;
     this.messages.clear();
     this.sizeBytes = 0;
     this.destroyed = true;

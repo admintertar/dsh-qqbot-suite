@@ -95,6 +95,10 @@ export interface GreetingConfig {
 export interface GroupMemoryConfig {
   /** 是否启用群记忆 */
   enabled: boolean;
+  /** 记忆提取提供方，留空跟随该群的实际模型提供方 */
+  extractionProvider: string;
+  /** 记忆提取模型，留空跟随该群的实际模型 */
+  extractionModel: string;
   /** 缓冲消息最大数量（默认10000） */
   maxMessages: number;
   /** 缓冲消息最大字节数（默认50MB） */
@@ -368,12 +372,16 @@ export const GreetingConfigSchema: Schema<GreetingConfig> = Schema.object({
 });
 
 export const GroupMemoryConfigSchema: Schema<GroupMemoryConfig> = Schema.object({
-  enabled: Schema.boolean().default(true).description('是否启用群记忆'),
+  enabled: Schema.boolean().default(false).description('是否启用群记忆'),
+  extractionProvider: Schema.string().default('').description('记忆提取模型提供方，留空跟随群聊'),
+  extractionModel: Schema.string().default('').description('记忆提取模型，留空跟随群聊'),
   maxMessages: Schema.number().min(100).max(100_000).default(10_000).description('缓冲消息最大数量'),
   maxBytes: Schema.number().min(1_000_000).max(500_000_000).default(50_000_000).description('缓冲消息最大字节数（字节）'),
   flushIntervalMs: Schema.number().min(60_000).max(3_600_000).default(900_000).description('定时刷新间隔（毫秒）'),
 }).default({
-  enabled: true,
+  enabled: false,
+  extractionProvider: '',
+  extractionModel: '',
   maxMessages: 10_000,
   maxBytes: 50_000_000,
   flushIntervalMs: 900_000,

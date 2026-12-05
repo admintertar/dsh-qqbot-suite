@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import { isGrantedMedia } from '../media/group-media.ts';
 import { isSuiteTool } from '../media/suite-tools.ts';
 import { GROUP_TOOL_DENIED } from '../shared/group-preset.ts';
+import { isSyntheticTestAgent } from './synthetic-test.ts';
 
 export const name = 'qqbot-suite-group-policy';
 export const inject = ['tools'];
@@ -20,6 +21,8 @@ export function apply(ctx: Context): void {
   const allow = names.filter(name => isSuiteTool(tools.get(name)));
   tools.restrict({ allow });
   tools.guard(({ name, agent, arguments: input }) => {
+    if (name === 'qqbot_suite_policy_check') return GROUP_TOOL_DENIED;
+    if (agent && isSyntheticTestAgent(agent)) return '群记忆测试期间暂停工具调用，只进行文字问答。';
     if (!allow.includes(name) || !agent || !isSuiteTool(tools.get(name, agent))) return GROUP_TOOL_DENIED;
     const args = (input ?? {}) as Record<string, unknown>;
     if ((name === 'qqbot_send_file' || name === 'qqbot_send_meme') && args.target !== undefined) return '群聊工具只允许向当前群发送。';

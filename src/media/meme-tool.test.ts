@@ -5,7 +5,7 @@ import { basename, join } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import { ConfigSchema } from '../config.ts';
 import type { Logger } from '../types.ts';
-import { listMemes, registerMemeTool, resolveMemeRoot } from './meme-tool.ts';
+import { findMemePackRoot, listMemes, registerMemeTool, resolveMemeRoot } from './meme-tool.ts';
 
 const logger: Logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
 const directories: string[] = [];
@@ -34,6 +34,14 @@ afterEach(() => {
 });
 
 describe('qqbot_send_meme', () => {
+  it('finds a package-bundled pack below the aggregate memes directory', () => {
+    const packageMemes = join(temporaryDirectory(), 'node_modules', 'dsh-meme', 'memes');
+    const pack = join(packageMemes, 'dafeiyu-001');
+    mkdirSync(join(pack, 'memes', 'happy'), { recursive: true });
+    writeFileSync(join(pack, 'memes', 'happy', 'ok.jpg'), 'image');
+    expect(findMemePackRoot(packageMemes)).toBe(pack);
+  });
+
   it('discovers DSH meme pack roots and enumerates image-only pack entries', () => {
     const dshHome = temporaryDirectory();
     const pack = join(dshHome, 'meme-packs', 'test-pack');

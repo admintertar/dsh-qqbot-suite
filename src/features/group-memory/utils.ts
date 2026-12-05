@@ -2,7 +2,11 @@
  * 工具函数
  */
 
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'node:crypto';
+
+export function factKey(category: string, content: string): string {
+  return createHash('sha256').update(JSON.stringify([category, content])).digest('hex');
+}
 
 /**
  * 生成UUID
@@ -33,14 +37,14 @@ export function hashMessage(
 ): string {
   // 时间分组到秒级
   const timeBucket = Math.floor(timestamp / 1000);
-  return `${senderId}|${content.substring(0, 50)}|${timeBucket}`;
+  return createHash('sha256').update(JSON.stringify([senderId, content, timeBucket])).digest('hex');
 }
 
 /**
  * 计算JSON序列化大小（字节）
  */
 export function getJsonSize(obj: any): number {
-  return JSON.stringify(obj).length;
+  return Buffer.byteLength(JSON.stringify(obj));
 }
 
 /**
@@ -104,7 +108,7 @@ export function extractWords(text: string): string[] {
  */
 export function containsSensitiveContent(content: string): boolean {
   const patterns = [
-    /密码|token|key|secret/i,
+    /密码|token|key|secret|(?:sk|ark)-[a-z0-9_-]{8,}|我家住|家庭住址/i,
     /验证码|captcha/i,
     /身份证|护照|证件/i,
     /\d{3}[-\s]?\d{3}[-\s]?\d{4}/,  // 电话号

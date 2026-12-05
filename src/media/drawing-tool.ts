@@ -77,7 +77,16 @@ async function postJson(
       await response.body?.cancel();
       continue;
     }
-    if (!response.ok) throw new Error('绘图服务返回 HTTP ' + response.status);
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (response.status === 401) {
+        throw new Error('绘图服务鉴权失败（HTTP 401）。请检查 API Key 是否有效，以及接口地址是否与该 Key 属于同一供应商。');
+      }
+      if (response.status === 403) {
+        throw new Error('绘图服务拒绝请求（HTTP 403）。请检查 API Key 是否具有当前模型的绘图权限。');
+      }
+      throw new Error('绘图服务返回 HTTP ' + response.status);
+    }
     const json = (await readLimited(response, 36 * 1024 * 1024)).toString('utf8');
     if (json.trimStart().startsWith('<')) continue;
     return JSON.parse(json) as Record<string, unknown>;
@@ -98,7 +107,10 @@ async function fetchImage(address: string, config: DrawingConfig, signal: AbortS
     return { bytes: await downloadMediaBytes(url.href, IMAGE_LIMIT, signal, mediaFetch), mime: '' };
   }
   const response = await mediaFetch(url, { signal, redirect: 'error' });
-  if (!response.ok) throw new Error('下载生成图片失败（HTTP ' + response.status + '）。');
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error('下载生成图片失败（HTTP ' + response.status + '）。');
+  }
   return { bytes: await readLimited(response, IMAGE_LIMIT), mime: '' };
 }
 

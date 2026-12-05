@@ -117,7 +117,7 @@ interface TestProps {
   label?: string;
   value?: string;
   onClick?: () => void;
-  onChange?: (value: string) => void;
+  onChange?: (value: string | boolean) => void;
   onSubmit?: (event: { preventDefault(): void }) => void;
 }
 
@@ -301,6 +301,26 @@ describe('QQ settings recovery', () => {
       ttsModel: 'qwen-audio-3.0-tts-plus', ttsVoice: 'longanhuan_v3.6', asrProvider: 'fish-audio', asrModel: 'transcribe-1' });
   });
 
+  it('saves an independent memory extraction model from the group tab', async () => {
+    vi.useFakeTimers();
+    const writes: Record<string, unknown>[] = [];
+    let config: ConfigWire = {};
+    rpcBus.dispatch = async (_endpoint, method, payload) => {
+      if (method === CONFIG_METHODS.configSet) { writes.push(payload); config = { ...config, ...payload }; return { ok: true }; }
+      return { config };
+    };
+    const render = mount(() => ConfigPanel());
+    render();
+    await vi.advanceTimersByTimeAsync(0);
+    find(render(), props => props.id === 'imqq-tab-group')!.props.onClick!();
+    const model = find(render(), props => props.label === '提取记忆模型');
+    expect(model?.props.value).toBe('');
+    model!.props.onChange!('magpie/auto/gpt-6.2-sol');
+    find(render(), props => !!props.onSubmit)!.props.onSubmit!({ preventDefault() {} });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes[0]?.groupMemory).toMatchObject({ extractionProvider: 'magpie', extractionModel: 'auto/gpt-6.2-sol' });
+  });
+
   it('saves drawing supplier presets using only fields supported by the drawing schema', async () => {
     vi.useFakeTimers();
     const writes: Record<string, unknown>[] = [];
@@ -323,6 +343,36 @@ describe('QQ settings recovery', () => {
     expect(writes).toHaveLength(1);
     expect(writes[0]?.drawing).toMatchObject({ baseUrl: 'https://img.pipiwangcom.com/api/v1', model: 'image-1', protocol: 'images', apiKey: 'drawing-key' });
     expect(writes[0]?.drawing).not.toHaveProperty('provider');
+  });
+
+  it('installs and configures dsh-meme when enabling the meme tool', async () => {
+    vi.useFakeTimers();
+    const writes: Record<string, unknown>[] = [];
+    const packDir = 'C:/profile/node_modules/dsh-meme/memes/dafeiyu-001';
+    rpcBus.dispatch = async (_endpoint, method, payload) => {
+      if (method === CONFIG_METHODS.memeStatus) return {
+        status: { installed: false, canInstall: true, packDir: '', imageCount: 0, message: '将自动安装 dsh-meme' },
+      };
+      if (method === CONFIG_METHODS.memePrepare) return {
+        status: { installed: true, canInstall: true, packDir, imageCount: 24, message: '图库配置已填入' },
+      };
+      if (method === CONFIG_METHODS.configSet) { writes.push(payload); return { ok: true }; }
+      if (method === CONFIG_METHODS.configGet) return { config: { appId: 'bot', meme: { enabled: false, packDir: '', chance: 0.6, maxRecent: 3 }, sendFile: { restrictPaths: true, extraRoots: [], sendPresentedFiles: true, maxFiles: 4 } } };
+      return { config: { appId: 'bot' } };
+    };
+    const render = mount(() => ConfigPanel({ bindPhase: 'bound', appId: 'bot' }));
+    render();
+    await vi.advanceTimersByTimeAsync(0);
+    find(render(), props => props.id === 'imqq-tab-drawing')!.props.onClick!();
+    find(render(), props => props.label === '启用表情包工具')!.props.onChange!(true);
+    await vi.advanceTimersByTimeAsync(0);
+    const meme = find(render(), props => props.label === '表情包图库目录');
+    expect(meme?.props.value).toBe(packDir);
+    find(render(), props => props.children === '保存')!.props.onClick?.();
+    find(render(), props => !!props.onSubmit)!.props.onSubmit!({ preventDefault() {} });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes[0]?.meme).toMatchObject({ enabled: true, packDir });
+    expect(writes[0]?.sendFile).toMatchObject({ extraRoots: [packDir] });
   });
 
   it('keeps edits across all five settings tabs and saves them together', async () => {

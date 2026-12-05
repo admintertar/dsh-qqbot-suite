@@ -116,6 +116,8 @@ export interface ExtractedFact {
   messageId: string;
   source: MessageSource;
   extractedMentions?: string[];
+  profileKind?: 'nickname' | 'preference' | 'role' | 'habit' | 'other';
+  evidenceMessageIds?: string[];
   confidence: number;
 }
 

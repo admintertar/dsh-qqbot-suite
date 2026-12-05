@@ -1,6 +1,6 @@
 import { MESSAGE_HANDLING_MODES, type MessageHandlingMode } from '../shared/message-handling-mode.ts';
 
-import type { AccessControlConfig, GateConfig, MemeConfig, VoiceConfig, DrawingConfig, GreetingConfig, MediaConfig, VisionConfig, SendFileConfig } from '../config.ts';
+import type { GroupMemoryConfig, AccessControlConfig, GateConfig, MemeConfig, VoiceConfig, DrawingConfig, GreetingConfig, MediaConfig, VisionConfig, SendFileConfig } from '../config.ts';
 
 export type AccessControlWire = AccessControlConfig;
 export type GateConfigWire = GateConfig;
@@ -25,6 +25,7 @@ export interface DrawingConfigWire extends Omit<DrawingConfig, 'apiKey'> {
 
 /** Optional because stored drafts written before the extended settings existed must remain loadable. */
 interface OptionalObjectConfigs {
+  groupMemory?: GroupMemoryConfig;
   gate?: GateConfigWire;
   meme?: MemeConfigWire;
   voice?: VoiceConfigWire;
@@ -38,7 +39,7 @@ interface OptionalObjectConfigs {
 
 /** Settings that are persisted as one object and must merge field by field on a concurrent refresh. */
 const OBJECT_EDITABLE_KEYS = new Set<keyof ConfigWire>([
-  'gate', 'meme', 'voice', 'drawing', 'greeting',
+  'groupMemory', 'gate', 'meme', 'voice', 'drawing', 'greeting',
   'media', 'vision', 'sendFile', 'proactiveDelivery',
 ]);
 
@@ -73,7 +74,7 @@ export interface ConfigWire extends OptionalObjectConfigs {
 
 const EDITABLE_KEYS = ['access', 'requireMention', 'streaming', 'showToolResults', 'debug',
   'provider', 'model', 'preset', 'groupPreset', 'directProvider', 'directModel', 'groupProvider', 'groupModel', 'groupPrompt', 'directPrompt', 'messageHandlingMode', 'cwd',
-  'gate', 'meme', 'voice', 'drawing', 'greeting', 'textChunkLimit', 'sessionIdleTimeout', 'maxQueue',
+  'groupMemory', 'gate', 'meme', 'voice', 'drawing', 'greeting', 'textChunkLimit', 'sessionIdleTimeout', 'maxQueue',
   'processingTimeoutMs', 'askTimeoutMs', 'historyLimit', 'media', 'vision', 'sendFile', 'proactiveDelivery'] as const;
 const ACCESS_KEYS = ['c2cMode', 'c2cAllow', 'groupMode', 'groupAllow', 'commandMode'] as const;
 
@@ -90,6 +91,9 @@ export function normalizeConfig(form: ConfigWire): ConfigWire {
   const out = { ...form };
   const lines = (items: string[]) => items.map(item => item.trim()).filter(Boolean);
   if (form.cwd !== undefined) out.cwd = form.cwd.trim();
+  if (form.groupMemory) out.groupMemory = { ...form.groupMemory,
+    extractionProvider: (form.groupMemory.extractionProvider ?? '').trim(),
+    extractionModel: (form.groupMemory.extractionModel ?? '').trim() };
   if (form.access) out.access = { ...form.access, c2cAllow: [...new Set(lines(form.access.c2cAllow))], groupAllow: [...new Set(lines(form.access.groupAllow))] };
   if (form.gate) out.gate = { ...form.gate, botIds: lines(form.gate.botIds), files: { ...form.gate.files,
     adminOpenids: lines(form.gate.files.adminOpenids), approvalKeywords: lines(form.gate.files.approvalKeywords) } };
@@ -225,7 +229,7 @@ export function parseConfigDraft(value: unknown): ConfigDraft | undefined {
     for (const key of ['requireMention', 'streaming', 'showToolResults', 'debug']) {
       if (fields[key] !== undefined && typeof fields[key] !== 'boolean') return false;
     }
-    for (const key of ['gate', 'meme', 'voice', 'drawing', 'greeting', 'media', 'vision', 'sendFile', 'proactiveDelivery']) {
+    for (const key of ['groupMemory', 'gate', 'meme', 'voice', 'drawing', 'greeting', 'media', 'vision', 'sendFile', 'proactiveDelivery']) {
       if (fields[key] !== undefined && (fields[key] === null || typeof fields[key] !== 'object' || Array.isArray(fields[key]))) return false;
     }
     for (const key of ['textChunkLimit', 'sessionIdleTimeout', 'maxQueue', 'processingTimeoutMs', 'askTimeoutMs', 'historyLimit']) {

@@ -6,21 +6,21 @@
  * - 相似度去重
  */
 
-import Database from 'better-sqlite3';
-import { ExtractedFact, Fact, MemoryType, FactCategory } from '../types';
-import { generateUuid, containsSensitiveContent } from '../utils';
+import type { DatabaseSync } from 'node:sqlite';
+import { ExtractedFact, Fact } from '../types.ts';
+import { factKey, generateUuid, containsSensitiveContent } from '../utils.ts';
 
 export class FactValidator {
-  constructor(private db: Database.Database, private logger?: any) {}
+  constructor(private db: DatabaseSync, private logger?: any) {}
 
   /**
    * 验证和去重候选事实，返回应提交的Fact对象
    */
-  async validateAndDeduplicate(
+  validateAndDeduplicate(
     candidates: ExtractedFact[],
     appId: string,
     groupOpenId: string
-  ): Promise<Fact[]> {
+  ): Fact[] {
     const validated: Fact[] = [];
 
     for (const candidate of candidates) {
@@ -32,39 +32,15 @@ export class FactValidator {
         continue;
       }
 
-      // 2. 检查是否已遗忘
-      if (
-        await this.isInForgottenList(
-          appId,
-          groupOpenId,
-          candidate.source.messageId
-        )
-      ) {
-        this.logger?.debug(
-          `[validator] Source in forgotten list: ${candidate.messageId}`
-        );
-        continue;
-      }
-
-      // 3. 检查重复（同源消息）
-      const existing = this.findSimilarFact(
-        appId,
-        groupOpenId,
-        candidate
-      );
-      if (
-        existing &&
-        existing.confidence >= candidate.confidence
-      ) {
-        this.logger?.debug(
-          `[validator] Duplicate with higher confidence: ${candidate.messageId}`
-        );
-        continue;
-      }
-
-      // 4. 转换为Fact
+      if (candidate.type === 'forget_request') continue;
       const fact = this.candidateToFact(candidate, appId, groupOpenId);
-      validated.push(fact);
+      const category = fact.category;
+      const source = candidate.source.messageId;
+      const forgotten = this.db.prepare('SELECT 1 FROM forgotten_items WHERE appId=? AND groupOpenId=? AND sourceMessageId=? AND itemKey=?')
+        .get(appId, groupOpenId, source, factKey(category, candidate.content));
+      const duplicate = this.db.prepare('SELECT 1 FROM facts WHERE appId=? AND groupOpenId=? AND sourceMessageId=? AND category=? AND COALESCE(detail,fact)=?')
+        .get(appId, groupOpenId, source, category, candidate.content);
+      if (!forgotten && !duplicate && !validated.some(f => f.source.messageId === source && f.category === category && (f.detail || f.fact) === candidate.content)) validated.push(fact);
     }
 
     return validated;
@@ -100,60 +76,6 @@ export class FactValidator {
   }
 
   /**
-   * 检查消息是否在遗忘列表中
-   */
-  private async isInForgottenList(
-    appId: string,
-    groupOpenId: string,
-    sourceMessageId: string
-  ): Promise<boolean> {
-    try {
-      const stmt = this.db.prepare(`
-        SELECT 1 FROM forgotten_facts
-        WHERE appId = ? AND groupOpenId = ? AND sourceMessageId = ?
-        LIMIT 1
-      `);
-      const result = stmt.get(appId, groupOpenId, sourceMessageId) as any;
-      return !!result;
-    } catch (err) {
-      this.logger?.error('[validator] Error checking forgotten list:', err);
-      return false;
-    }
-  }
-
-  /**
-   * 查找相似的事实
-   */
-  private findSimilarFact(
-    appId: string,
-    groupOpenId: string,
-    candidate: ExtractedFact
-  ): Fact | null {
-    try {
-      const stmt = this.db.prepare(`
-        SELECT * FROM facts
-        WHERE appId = ? AND groupOpenId = ?
-          AND category = ?
-          AND status IN ('staged', 'committed')
-          AND deletedAt IS NULL
-        ORDER BY confidence DESC
-        LIMIT 1
-      `);
-
-      const result = stmt.get(
-        appId,
-        groupOpenId,
-        candidate.category
-      ) as any;
-
-      return result ? this.rowToFact(result) : null;
-    } catch (err) {
-      this.logger?.error('[validator] Error finding similar fact:', err);
-      return null;
-    }
-  }
-
-  /**
    * 候选转换为Fact
    */
   private candidateToFact(
@@ -170,15 +92,11 @@ export class FactValidator {
       candidate.type === 'self_description'
     ) {
       memberId = candidate.source.senderId;
-    } else if (
-      candidate.extractedMentions &&
-      candidate.extractedMentions.length > 0
-    ) {
-      // 对于有@的事实，取第一个被提及的成员
-      memberId = candidate.extractedMentions[0];
+
     }
 
     // 分离 fact 和 detail
+    const episodic = ['event', 'promise', 'decision', 'result'].includes(candidate.category ?? '');
     const shortFact = candidate.content.substring(0, 200);
     const detail = candidate.content.length > 200 ? candidate.content : undefined;
 
@@ -190,7 +108,8 @@ export class FactValidator {
         memberId,
       },
       category: candidate.category || 'decision',
-      type: 'semantic', // MVP都当作语义记忆
+      type: episodic ? 'episodic' : 'semantic',
+      happenedAt: episodic ? candidate.source.timestamp : undefined,
       status: 'staged', // 新提取的都是staged，等待后台整理提交
       fact: shortFact,
       detail,
@@ -205,7 +124,7 @@ export class FactValidator {
   /**
    * 提取主题词
    */
-  private extractTopics(content: string): string[] {
+  extractTopics(content: string): string[] {
     const topics: Set<string> = new Set();
 
     // 常见主题词匹配
@@ -237,42 +156,6 @@ export class FactValidator {
     }
 
     return Array.from(topics);
-  }
-
-  /**
-   * 数据库行转Fact
-   */
-  private rowToFact(row: any): Fact {
-    return {
-      recordId: row.recordId,
-      ownership: {
-        appId: row.appId,
-        groupOpenId: row.groupOpenId,
-        memberId: row.memberId,
-      },
-      category: row.category as FactCategory,
-      type: row.type as MemoryType,
-      status: row.status as any,
-      fact: row.fact,
-      detail: row.detail,
-      topics: JSON.parse(row.topics || '[]'),
-      happenedAt: row.happenedAt,
-      validFrom: row.validFrom,
-      validUntil: row.validUntil,
-      source: {
-        messageId: row.sourceMessageId,
-        channelId: row.sourceChannelId,
-        senderId: row.sourceSenderId,
-        timestamp: row.sourceTimestamp,
-        quoteId: row.sourceQuoteId,
-      },
-      confidence: row.confidence,
-      authority: row.authority,
-      authorityNickname: row.authorityNickname,
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-      deletedAt: row.deletedAt,
-    };
   }
 
   /**

@@ -3,6 +3,14 @@ import { ConfigSchema } from './config.ts';
 import { MESSAGE_HANDLING_MODES } from './shared/message-handling-mode.ts';
 
 describe('ConfigSchema 默认值（内层外层默认必须对齐：#94-1 不变量）', () => {
+  it('defaults memory extraction to the group model for omitted and existing configs', () => {
+    for (const input of [{}, { groupMemory: { enabled: true } }]) {
+      expect(ConfigSchema(input).groupMemory).toMatchObject({ extractionProvider: '', extractionModel: '' });
+    }
+    expect(ConfigSchema({ groupMemory: { extractionProvider: 'provider', extractionModel: 'model' } }).groupMemory)
+      .toMatchObject({ extractionProvider: 'provider', extractionModel: 'model' });
+  });
+
   it('完全省略 access → c2cMode open（子 schema 默认生效）', () => {
     const cfg = ConfigSchema({});
     expect(cfg.access.c2cMode).toBe('open');

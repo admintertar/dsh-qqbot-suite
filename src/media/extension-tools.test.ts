@@ -212,6 +212,34 @@ describe('extension media tools', () => {
     expect(runtime.notifyFailure).not.toHaveBeenCalled();
   });
 
+  it('returns an actionable authentication error to the originating agent on HTTP 401', async () => {
+    const directory = tempDirectory();
+    const modules = await loadMediaModules(directory);
+    const response = vi.fn(async () => new Response('unauthorized', { status: 401 }));
+    vi.stubGlobal('fetch', response);
+    const config = ConfigSchema({ appId: 'bot', appSecret: 'test', drawing: {
+      baseUrl: 'https://draw.example/v1', apiKey: 'secret', model: 'image-model', protocol: 'images',
+    } });
+    const runtime = mediaRuntime();
+    const agent = { id: 'agent-1', followup: vi.fn() };
+    const service = serviceContext({ get: id => id === agent.id ? agent : undefined });
+
+    modules.drawing.registerDrawingTool(service.ctx, config.drawing, logger, runtime.tasks,
+      runtime.mediaSender, runtime.targetForAgent);
+    await service.definitions.get('qqbot_draw_image')?.execute?.(
+      { prompt: '夜空中的风筝' }, { signal: new AbortController().signal, agent },
+    );
+    await runtime.tasks.whenIdle();
+
+    const request = response.mock.calls[0]?.[1];
+    const feedback = agent.followup.mock.calls[0]?.[0] as { content?: Array<{ text?: string }> } | undefined;
+    expect(request?.headers).toMatchObject({ authorization: 'Bearer secret' });
+    expect(agent.followup).toHaveBeenCalledOnce();
+    expect(feedback?.content?.[0]?.text).toContain('鉴权失败（HTTP 401）');
+    expect(feedback?.content?.[0]?.text).toContain('API Key 是否有效');
+    expect(feedback?.content?.[0]?.text).not.toContain('secret');
+  });
+
   it('generates TTS audio and invokes the current-chat file sender when auto-send is enabled', async () => {
     const directory = tempDirectory();
     const modules = await loadMediaModules(directory);

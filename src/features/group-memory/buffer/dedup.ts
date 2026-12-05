@@ -2,11 +2,11 @@
  * 去重逻辑 - 防止重复消息进入缓冲
  */
 
-import { BufferedMessage } from '../types';
-import { hashMessage } from '../utils';
+import { BufferedMessage } from '../types.ts';
+import { hashMessage } from '../utils.ts';
 
 export class DeduplicationLogic {
-  private recentMessageIds: Set<string> = new Set();
+  private recentMessageIds: Map<string, number> = new Map();
   private hashToTime: Map<string, number> = new Map();
   private readonly DEDUP_WINDOW_MS = 60000; // 1分钟内去重
   private cleanupTimer?: NodeJS.Timeout;
@@ -20,7 +20,8 @@ export class DeduplicationLogic {
    */
   isDuplicate(msg: BufferedMessage): boolean {
     // 1. 完全相同messageId（QQ保证唯一）
-    if (this.recentMessageIds.has(msg.messageId)) {
+    const id = JSON.stringify([msg.source.channelId, msg.messageId]);
+    if (this.recentMessageIds.has(id)) {
       this.logger?.debug(
         `[dedup] Message ID duplicate: ${msg.messageId}`
       );
@@ -29,7 +30,7 @@ export class DeduplicationLogic {
 
     // 2. 内容hash去重（防止客户端重发）
     const hash = hashMessage(
-      msg.source.senderId,
+      JSON.stringify([msg.source.channelId, msg.source.senderId]),
       msg.content,
       msg.receivedAt
     );
@@ -41,7 +42,7 @@ export class DeduplicationLogic {
     }
 
     // 不是重复，记录
-    this.recentMessageIds.add(msg.messageId);
+    this.recentMessageIds.set(id, Date.now());
     if (!this.hashToTime.has(hash)) {
       this.hashToTime.set(hash, Date.now());
     }
@@ -67,6 +68,7 @@ export class DeduplicationLogic {
    */
   private cleanup(): void {
     const cutoff = Date.now() - this.DEDUP_WINDOW_MS;
+    for (const [id, time] of this.recentMessageIds) if (time < cutoff) this.recentMessageIds.delete(id);
     let cleaned = 0;
 
     for (const [hash, time] of this.hashToTime.entries()) {

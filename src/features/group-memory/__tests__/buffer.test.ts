@@ -119,6 +119,22 @@ describe('MessageBuffer', () => {
     expect(stats.dedupStats.recentMessageIds).toBeGreaterThan(0);
   });
 
+  it('keeps arrivals while a batch is pending and retries the failed batch', async () => {
+    let reject!: (error: Error) => void;
+    const pending = new Promise<void>((_, fail) => { reject = fail; });
+    buffer.setFlushCallback(() => pending);
+    buffer.add(createTestMessage({ messageId: 'one', content: 'first' }));
+    const first = buffer.flush();
+    buffer.add(createTestMessage({ messageId: 'two', content: 'second' }));
+    reject(new Error('temporary write error'));
+    await expect(first).rejects.toThrow('temporary write error');
+    const sent: string[] = [];
+    buffer.setFlushCallback(async messages => { sent.push(...messages.map(m => m.messageId)); });
+    await buffer.flush();
+    expect(sent).toEqual(['one', 'two']);
+    buffer.destroy();
+  });
+
   it('should clean up on destroy', () => {
     buffer.add(createTestMessage({ messageId: 'msg-1' }));
     buffer.destroy();

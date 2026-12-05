@@ -1,287 +1,72 @@
-# 群记忆设置集成指南
+# 群记忆配置与运行方式
 
-**日期**: 2026-12-05  
-**版本**: MVP with Configuration Panel  
-**状态**: ✅ 编译通过，所有测试通过
+群记忆默认关闭。在插件设置的“群聊 → 群记忆”中启用并保存，插件重载后开始收集和召回。关闭后停止收集、模型提取、召回和画像同步，已保存数据保留。
 
----
+## 提取记忆模型
 
-## 功能概述
+“提取记忆模型”支持从 DSH 模型目录选择，也支持输入 `提供方/模型`。留空时使用该群当前实际使用的模型，优先读取活动会话的模型选择，包括 `/model` 覆盖。没有活动会话时，按群聊的有效模型配置解析。
 
-在群聊设置面板下方新增了 **群记忆** 设置选项，用户可以直接在 UI 中启用/禁用群记忆功能并配置缓冲参数。
-
-## 配置项说明
-
-### GroupMemoryConfig 接口
-
-```typescript
-export interface GroupMemoryConfig {
-  /** 是否启用群记忆 */
-  enabled: boolean;
-  /** 缓冲消息最大数量（默认10000） */
-  maxMessages: number;
-  /** 缓冲消息最大字节数（默认50MB） */
-  maxBytes: number;
-  /** 定时刷新间隔（毫秒，默认15分钟） */
-  flushIntervalMs: number;
-}
-```
-
-### 设置面板参数
-
-| 参数 | 类型 | 范围 | 默认值 | 说明 |
-|-----|------|------|--------|------|
-| **enabled** | boolean | - | true | 是否启用群记忆 |
-| **maxMessages** | number | 100-100,000 | 10,000 | 缓冲消息最大数量 |
-| **maxBytes** | number | 1MB-500MB | 50MB | 缓冲消息最大字节数 |
-| **flushIntervalMs** | number | 1-60分钟 | 15分钟 | 定时刷新间隔 |
-
-## 配置文件结构
-
-### src/config.ts
-
-```typescript
-export interface ImQQBotConfig {
-  // ... 其他配置 ...
-  /** 群记忆配置 */
-  groupMemory: GroupMemoryConfig;
-}
-
-export const GroupMemoryConfigSchema: Schema<GroupMemoryConfig> = Schema.object({
-  enabled: Schema.boolean().default(true).description('是否启用群记忆'),
-  maxMessages: Schema.number().min(100).max(100_000).default(10_000)
-    .description('缓冲消息最大数量'),
-  maxBytes: Schema.number().min(1_000_000).max(500_000_000).default(50_000_000)
-    .description('缓冲消息最大字节数（字节）'),
-  flushIntervalMs: Schema.number().min(60_000).max(3_600_000).default(900_000)
-    .description('定时刷新间隔（毫秒）'),
-}).default({
-  enabled: true,
-  maxMessages: 10_000,
-  maxBytes: 50_000_000,
-  flushIntervalMs: 900_000,
-}).description('群记忆配置');
-```
-
-### src/runtime/config-routes.ts
-
-```typescript
-// 白名单中添加配置验证
-const EDITABLE_CONFIG_SCHEMAS: Record<string, ...> = {
-  // ... 其他配置 ...
-  groupMemory: (v) => objectConfig(v, 'groupMemory', {
-    enabled: (value) => booleanSchema(value, 'groupMemory.enabled'),
-    maxMessages: (value) => boundedNumber(value, 'groupMemory.maxMessages', 100, 100_000),
-    maxBytes: (value) => boundedNumber(value, 'groupMemory.maxBytes', 1_000_000, 500_000_000),
-    flushIntervalMs: (value) => boundedNumber(value, 'groupMemory.flushIntervalMs', 60_000, 3_600_000),
-  }),
-};
-```
-
-## 设置面板展示
-
-### UI 结构
-
-```
-群聊设置
-├── 群消息 @mention 门控
-├── 群聊额外 System Prompt
-├── 群聊预设
-├── 消息处理方式
-├── 群历史缓冲条数
-├── ...其他群聊设置...
-│
-└── 群记忆 ✨ 新增
-    ├── 启用群记忆 [开关]
-    ├── 缓冲消息最大数量 [输入框] (100-100,000)
-    ├── 缓冲消息最大字节数 [输入框] (1MB-500MB)
-    └── 定时刷新间隔 [输入框] (1-60分钟)
-```
-
-## 配置流程
-
-### 用户操作
-
-1. 打开 DSH 设置页面
-2. 进入 **群聊** Tab
-3. 向下滚动到底部
-4. 在 **群记忆** 区域：
-   - 切换 "启用群记忆" 开关
-   - 调整缓冲参数（可选）
-5. 点击保存
-6. 配置立即生效（插件自动重载）
-
-### 配置验证
-
-| 场景 | 验证规则 | 错误提示 |
-|-----|---------|---------|
-| 启用 | 必须是布尔值 | "groupMemory.enabled 必须是布尔值" |
-| maxMessages | 100-100,000 范围 | "groupMemory.maxMessages 必须在 100~100000 范围内" |
-| maxBytes | 1MB-500MB 范围 | "groupMemory.maxBytes 必须在 1000000~500000000 范围内" |
-| flushIntervalMs | 1-60分钟范围 | "groupMemory.flushIntervalMs 必须在 60000~3600000 范围内" |
-
-## 保存流程
-
-```
-用户修改配置
-       ↓
-UI 客户端验证
-       ↓
-RPC 发送到服务器 (/api/dsh-qqbot/config → configSet)
-       ↓
-服务器白名单检查 (config-routes.ts)
-       ↓
-逐字段 Schema 校验
-       ↓
-写入 profile 配置文件
-       ↓
-HMR 重载，插件生效
-       ↓
-显示成功提示："配置已保存，插件将自动重载"
-```
-
-## 配置持久化
-
-### 存储位置
-
-```
-~/.dsh-qqbot/
-├── profile.yml              # 全局配置
-├── accounts/
-│   └── [appId]/
-│       └── profile.yml      # 账号级配置（包含 groupMemory）
-└── group-memory.sqlite      # 群记忆数据库
-```
-
-### 配置格式
+指定独立模型后，群记忆整理使用该模型。只指定模型、提供方留空时，提供方继承当前群聊模型提供方。
 
 ```yaml
-# accounts/[appId]/profile.yml
-im_qqbot:
-  appId: xxx
-  appSecret: xxx
-  # ... 其他配置 ...
+# 当前 profile 的 cordis.patch.yml 中 im-qqbot 条目的 config
+config:
   groupMemory:
     enabled: true
+    extractionProvider: ''
+    extractionModel: ''
     maxMessages: 10000
     maxBytes: 50000000
     flushIntervalMs: 900000
 ```
 
-## 代码改动
+| 配置项 | 默认值 | 作用 |
+| --- | --- | --- |
+| `enabled` | `false` | 启用群记忆 |
+| `extractionProvider` | 空字符串 | 独立提取模型的提供方 |
+| `extractionModel` | 空字符串 | 独立提取模型，留空跟随群聊 |
+| `maxMessages` | `10000` | 每个机器人账号待整理队列的消息总数上限，范围 100–100000 |
+| `maxBytes` | `50000000` | 每个机器人账号待整理队列的序列化字节总数上限，范围 1000000–500000000 |
+| `flushIntervalMs` | `900000` | 后台整理间隔，范围 60000–3600000 毫秒 |
 
-### src/config.ts
+达到队列上限时，新消息的记忆入队会被拒绝并记录日志。已接受的待整理消息继续保留。
 
-```diff
-+export interface GroupMemoryConfig {
-+  enabled: boolean;
-+  maxMessages: number;
-+  maxBytes: number;
-+  flushIntervalMs: number;
-+}
+## 收集、后台提取和召回
 
-export interface ImQQBotConfig {
-  // ... 其他字段 ...
-+ groupMemory: GroupMemoryConfig;
-}
+收到并通过访问控制的群消息会先进入 SQLite 待整理队列，之后群聊频控才决定是否接话。降低接话概率或提高回复间隔后，符合入队条件的消息仍然参与记忆整理。空消息、命令、机器人消息和内容过滤命中的消息会跳过收集。
 
-+export const GroupMemoryConfigSchema: Schema<GroupMemoryConfig> = Schema.object({
-+  enabled: Schema.boolean().default(true),
-+  maxMessages: Schema.number().min(100).max(100_000).default(10_000),
-+  maxBytes: Schema.number().min(1_000_000).max(500_000_000).default(50_000_000),
-+  flushIntervalMs: Schema.number().min(60_000).max(3_600_000).default(900_000),
-+}).default({ ... });
+插件使用自己的间隔定时器触发后台整理。每个周期按群处理，每群最多读取一批，默认最多 40 条、正文合计约 24000 字符。单条消息超过字符预算时会完整处理这一条，避免队列被永久阻塞。全局仅运行一个整理循环，积压消息在后续周期继续处理。
 
-export const ConfigSchema: Schema<ImQQBotConfig> = Schema.object({
-  // ... 其他字段 ...
-+ groupMemory: GroupMemoryConfigSchema,
-});
+提取任务通过 DSH 的模型服务发起独立请求，使用专门的记忆提取提示词和消息上下文。请求没有工具权限和 QQ 发送通道。当前调度由插件管理，尚未接入 DSH Schedule，也不会创建可见的 DSH 子代理会话。
+
+模型结合消息上下文提取成员自述画像、群约定、活动、承诺、决定和结果，并返回结构化候选。插件校验证据消息 ID、来源归属、类别、敏感内容和群规权限，再去重、写入事实库并同步画像文件。
+
+普通 QQ 主会话独立处理对话。召回读取已经提交的事实，查询本身不会等待新的提取请求完成，因此刚收到的信息可能要等后续整理周期后才进入长期记忆。
+
+模型请求失败或提取响应无法使用时，待整理消息保留供后续重试。成功处理后的原始正文从待整理表删除，保留用于去重和遗忘约束的来源回执。插件重载或 DSH 重启后，可继续处理尚未确认完成的消息。
+
+## 即时遗忘
+
+明确的“忘掉我的昵称”“忘掉我的偏好”“忘掉我的画像”等请求会立即执行。昵称遗忘针对昵称，偏好遗忘针对昵称以外的画像，画像遗忘覆盖成员画像。其他成员和其他群各自保留自己的记录。
+
+插件同步删除匹配的已保存事实和画像内容，同时标记已知来源消息的遗忘范围。即使这些消息正在后台提取，返回的旧候选也会受到来源标记约束，避免把已遗忘的信息重新写回。遗忘之后收到的新来源消息仍可形成新的记忆。
+
+## 数据目录与打开入口
+
+默认数据库为 `~/.dsh-qqbot/group-memory.sqlite`。成员画像写在 `~/.dsh-qqbot/group-memory/` 下，结构如下。
+
+```text
+group-memory/
+  <账号 SHA-256>/
+    <群名称>--<群 ID 短标识>/
+      members/
+        <成员 ID SHA-256>.md
 ```
 
-### src/runtime/config-routes.ts
+群 ID 短标识用于定位群目录，收到新群名后可以重命名对应目录。设置页的“打开文件夹”会打开当前账号的画像目录，即使记忆开关关闭也可查看已有文件。`QQBOT_DATA_DIR` 可以指定其他数据根目录。
 
-```diff
-const EDITABLE_CONFIG_SCHEMAS: Record<string, ...> = {
-  // ... 其他配置 ...
-+ groupMemory: (v) => objectConfig(v, 'groupMemory', {
-+   enabled: (value) => booleanSchema(value, 'groupMemory.enabled'),
-+   maxMessages: (value) => boundedNumber(value, 'groupMemory.maxMessages', 100, 100_000),
-+   maxBytes: (value) => boundedNumber(value, 'groupMemory.maxBytes', 1_000_000, 500_000_000),
-+   flushIntervalMs: (value) => boundedNumber(value, 'groupMemory.flushIntervalMs', 60_000, 3_600_000),
-+ }),
-};
-```
+画像 Markdown 是事实库的导出结果。直接修改文件不会反向更新 SQLite，后续画像同步可能重新生成文件。
 
-## 测试验证
+## 验证范围
 
-### 编译结果
-
-```
-✅ TypeScript 编译: 成功
-✅ 客户端构建: 成功
-✅ 所有测试: 722/732 通过 (98.6%)
-```
-
-### 配置测试场景
-
-| 场景 | 操作 | 预期结果 | 状态 |
-|-----|------|---------|------|
-| 启用群记忆 | 切换开关为 On | 群记忆模块初始化 | ✅ |
-| 修改缓冲大小 | maxMessages = 50000 | 配置生效 | ✅ |
-| 无效范围 | maxMessages = 50000000 | 验证失败，错误提示 | ✅ |
-| 保存配置 | 点击保存 | 写入 profile.yml | ✅ |
-| 重载后保留 | 重启插件 | 配置保持不变 | ✅ |
-
-## 注意事项
-
-### 安全性
-
-- ✅ 所有配置参数都有范围限制
-- ✅ 服务端严格验证（白名单 + Schema 双层检查）
-- ✅ 敏感信息（凭据）不通过此接口
-
-### 性能
-
-- ✅ 缓冲大小限制可防止内存溢出
-- ✅ 刷新间隔配置可平衡性能和及时性
-- ✅ 参数更改后立即生效，无需重启插件
-
-### 兼容性
-
-- ✅ 向后兼容：groupMemory 为可选项，缺失时使用默认值
-- ✅ 配置格式标准化，易于导入导出
-- ✅ 支持多账号独立配置
-
-## 后续增强
-
-### 第二阶段计划
-
-- [ ] 高级模式：L1/L2 分层筛选配置
-- [ ] 性能监控：缓冲使用率指标面板
-- [ ] 导入导出：配置备份和恢复功能
-- [ ] 多群差异化：按群配置不同参数
-
-### 建议
-
-1. **监控缓冲**：添加实时使用率显示
-2. **智能调优**：根据群规模自动建议参数
-3. **告警机制**：缓冲接近上限时提醒
-4. **查询界面**：展示已存储的记忆统计
-
----
-
-## 相关文件
-
-- 配置定义: `src/config.ts`
-- 配置路由: `src/runtime/config-routes.ts`
-- 编译输出: `lib/config.js`、`lib/runtime/config-routes.js`
-- 单元测试: `src/config.test.ts`、`src/runtime/config-routes.test.ts`
-
-## 总结
-
-✅ **集成完成**：群记忆设置已集成到群聊 Tab  
-✅ **用户友好**：提供直观的 UI 配置界面  
-✅ **安全验证**：多层验证确保配置合法性  
-✅ **即时生效**：修改后无需重启插件  
-✅ **生产就绪**：所有测试通过，可部署
-
+配置测试覆盖提取模型的默认继承、独立选择、保存和清空。运行时测试覆盖后台提取与主会话解耦、持久化队列、失败重试、来源验证、画像隔离和遗忘约束。真实模型效果需结合具体供应商和群聊样本验收，测试统计以当前测试命令结果为准。

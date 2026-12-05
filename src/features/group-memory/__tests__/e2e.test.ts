@@ -143,11 +143,11 @@ describe('GroupMemory E2E', () => {
     const memories = repository.queryGroupMemories(appId, groupId, 100);
 
     // 应该能查到两条相关记忆
-    expect(memories.length).toBeGreaterThanOrEqual(0);
+    expect(memories.map(f => f.fact)).toContain('这周改九点吧');
 
     // 本周改9点和平时8点应该都有记录
     const ruleMemories = memories.filter(m => m.category === 'group_rule');
-    expect(ruleMemories.length).toBeGreaterThanOrEqual(0);
+    expect(ruleMemories.map(f => f.fact)).toEqual(['每周六早上8点集合啊']);
   });
 
   it('场景2: 成员画像独立性', async () => {
@@ -203,8 +203,8 @@ describe('GroupMemory E2E', () => {
     const profileB = repository.queryMemberProfile(appId, groupB, userId);
 
     // 两个群的记忆应该是独立的
-    expect(profileA.length).toBeGreaterThanOrEqual(0);
-    expect(profileB.length).toBeGreaterThanOrEqual(0);
+    expect(profileA.map(f => f.fact)).toEqual(['我平时喝无糖咖啡']);
+    expect(profileB.map(f => f.fact)).toEqual(['我平时喝含糖奶茶']);
 
     // 验证记忆属于正确的群
     for (const fact of profileA) {
@@ -245,7 +245,9 @@ describe('GroupMemory E2E', () => {
     }
 
     // Step 2: 验证记忆存在
-    if (recordId) {
+    expect(recordId).toBeTruthy();
+    if (!recordId) throw new Error("missing nickname");
+    {
       let fact = repository.queryById(appId, groupId, recordId);
       expect(fact).not.toBeNull();
       expect(fact?.status).toBe('committed');
@@ -271,8 +273,8 @@ describe('GroupMemory E2E', () => {
 
       // Step 5: 验证删除生效
       fact = repository.queryById(appId, groupId, recordId);
-      expect(fact?.status).toBe('forgotten');
-      expect(fact?.deletedAt).not.toBeUndefined();
+      expect(fact).toBeNull();
+      expect(await validator.validateAndDeduplicate(extracted1, appId, groupId)).toEqual([]);
     }
   });
 
@@ -304,6 +306,6 @@ describe('GroupMemory E2E', () => {
     expect(stats).toHaveProperty('committed');
     expect(stats).toHaveProperty('staged');
     expect(stats).toHaveProperty('forgotten');
-    expect(stats.total).toBeGreaterThanOrEqual(0);
+    expect(stats.total).toBe(1);
   });
 });

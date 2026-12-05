@@ -29,12 +29,30 @@ import { getHistoryStore, historyGroupKey } from '../features/history-store.ts';
 import { messageSenderName } from '../shared/message-sender-name.ts';
 import { groupGate, matchesExtraBotId } from '../features/group-gate.ts';
 
+import { GroupMemory, type GroupMemoryDependencies } from '../features/group-memory/runtime.ts';
+import { PLUGIN_HOME } from '../shared/dirs.ts';
+import { isSyntheticGroupIngressActive } from '../session/synthetic-test.ts';
+
 export function setupMiddlewares(
   bot: QQBot,
   config: ImQQBotConfig,
   manager: SessionManager,
   logger: Logger,
-): () => void {
+  memoryDependencies?: GroupMemoryDependencies,
+): (() => void) & { flushMemory(): Promise<void> } {
+  bot.use((ctx, next) => {
+    const message = ctx.message;
+    if (message.kind === 'group'
+      && message.groupOpenid
+      && isSyntheticGroupIngressActive(message.groupOpenid)
+      && !message.messageId.startsWith('qqsuite-test-')) {
+      logger.warn(`[group-memory-test] blocked real QQ ingress during synthetic run group=${message.groupOpenid}`);
+      ctx.stop('synthetic-test-group-isolation');
+      return;
+    }
+    return next();
+  });
+
   // 1. 错误兜底（最外层洋葱皮）
   bot.use(errorHandler());
 
@@ -88,10 +106,20 @@ export function setupMiddlewares(
     })(ctx, next);
   };
   bot.use(admit);
+  let memory: GroupMemory | undefined;
+  if (config.groupMemory?.enabled === true) {
+    try { memory = new GroupMemory(config, logger, PLUGIN_HOME, memoryDependencies); }
+    catch (error) { logger.error(`[group-memory] initialization failed: ${error instanceof Error ? error.message : String(error)}`); }
+  } else logger.info('[group-memory] disabled by configuration');
   bot.use(mentionWithBacklog);
   bot.use(gate.approval);
   // An administrator can approve a message after this group's access has changed.
   bot.use((ctx, next) => ctx.state.attachmentApproved ? admit(ctx, next) : next());
+
+  if (memory) bot.use(async (ctx, next) => {
+    try { await memory.observe(ctx); } catch (error) { logger.warn(`[group-memory] observe failed: ${error instanceof Error ? error.message : String(error)}`); }
+    await next();
+  });
 
   // 4. 群历史缓冲 — 放在门控之前，确保所有消息（含未 @bot）都计入上下文
   //    store 走共享单例（getHistoryStore），groupKey 带 appId 前缀，供回复后清空
@@ -168,5 +196,11 @@ export function setupMiddlewares(
     includeSender: true,
   }));
 
-  return gate.dispose;
+  if (memory) bot.use(async (ctx, next) => {
+    try { await memory.prepareReply(ctx); } catch (error) { logger.warn(`[group-memory] recall failed: ${error instanceof Error ? error.message : String(error)}`); }
+    await next();
+  });
+  return Object.assign(() => { gate.dispose(); memory?.close(); }, {
+    flushMemory: () => memory?.flush() ?? Promise.resolve(),
+  });
 }
