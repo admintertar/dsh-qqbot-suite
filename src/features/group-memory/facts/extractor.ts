@@ -4,7 +4,7 @@
  */
 
 import { BufferedMessage, ExtractedFact, FactCategory } from '../types';
-import { calculateConfidence, extractWords } from '../utils';
+import { calculateConfidence } from '../utils';
 
 export class FactExtractor {
   private patterns = {

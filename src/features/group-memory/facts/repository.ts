@@ -3,7 +3,7 @@
  */
 
 import Database from 'better-sqlite3';
-import { Fact, MemoryOwnership, FactCategory, MemoryType } from '../types';
+import { Fact, FactCategory, MemoryType } from '../types';
 import { generateUuid } from '../utils';
 
 export class FactRepository {

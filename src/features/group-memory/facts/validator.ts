@@ -8,7 +8,7 @@
 
 import Database from 'better-sqlite3';
 import { ExtractedFact, Fact, MemoryType, FactCategory } from '../types';
-import { generateUuid, containsSensitiveContent, extractWords } from '../utils';
+import { generateUuid, containsSensitiveContent } from '../utils';
 
 export class FactValidator {
   constructor(private db: Database.Database, private logger?: any) {}

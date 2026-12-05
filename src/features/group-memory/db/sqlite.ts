@@ -3,8 +3,6 @@
  */
 
 import Database from 'better-sqlite3';
-import { createRequire } from 'module';
-import path from 'path';
 import { SCHEMA_VERSION, SCHEMA_SQL, migrations } from './schema';
 
 const logger = console; // TODO: 使用实际的logger
@@ -141,9 +139,9 @@ export class DatabaseManager {
     );
 
     for (let v = from + 1; v <= to; v++) {
-      if (migrations[v]) {
+      const migration = migrations[v];
+      if (migration) {
         logger.info(`[group-memory:db] Applying migration v${v}`);
-        const migration = migrations[v];
 
         // 支持同步和异步迁移
         const result = migration(this.db);
